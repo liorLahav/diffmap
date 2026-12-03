@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>diffmap</title>
+  <link rel="stylesheet" data-name="vs/editor/editor.main" href="/vs/editor/editor.main.css">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <aside id="side">
+    <div class="brand">diffmap</div>
+    <div id="wts" class="scroll"></div>
+    <details id="rootsBox">
+      <summary>Folders scanned</summary>
+      <div id="roots"></div>
+      <form id="addRoot"><input placeholder="Add folder path, Enter" aria-label="Add folder path"></form>
+    </details>
+  </aside>
+  <main>
+    <header id="top"></header>
+    <nav id="tabs"></nav>
+    <section id="view" class="scroll"></section>
+  </main>
+  <script src="/mermaid.min.js"></script>
+  <script src="/vs/loader.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,162 @@
+import { execFile } from 'node:child_process';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, resolve, basename } from 'node:path';
+import { createHash } from 'node:crypto';
+import type { Row } from './analyze.ts';
+import { NOISE } from './analyze.ts';
+export { NOISE };
+
+export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+const EXCLUDE = ['**/package-lock.json', '**/yarn.lock', '**/pnpm-lock.yaml', '**/dist/**', '**/build/**', '**/coverage/**', '**/*.min.js', '**/*.map', '**/*.snap', '**/generated/**', '**/__generated__/**']
+  .map(g => `:(exclude,glob)${g}`);
+
+export function git(cwd: string, args: string[]): Promise<string> {
+  return new Promise((res, rej) =>
+    execFile('git', ['-c', 'core.quotepath=off', ...args], { cwd, maxBuffer: 1 << 30, windowsHide: true },
+      (e, out) => (e ? rej(e) : res(out))));
+}
+const tryGit = (cwd: string, args: string[]) => git(cwd, args).catch(() => '');
+const sha1 = (s: string) => createHash('sha1').update(s).digest('hex');
+
+export interface Worktree { path: string; repo: string; branch: string; changes: number; ahead: number }
+export interface Base { from: string; to?: string; label: string }
+export interface DiffFile { path: string; status: 'A' | 'M' | 'D'; add: number; del: number; rows?: Row[]; binary?: boolean }
+
+const SKIP_DIRS = new Set(['node_modules', 'AppData', 'Application Data', 'anaconda3', 'miniconda3', 'Library', 'OneDrive', 'Music', 'Videos', 'Pictures']);
+
+// ponytail: scans roots 2 levels deep for repos, then asks each repo for its worktrees (so worktrees anywhere show up)
+export async function scanWorktrees(roots: string[]): Promise<Worktree[]> {
+  const repos = new Set<string>();
+  const visit = (dir: string, depth: number) => {
+    let ents;
+    try { ents = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    if (ents.some(e => e.name === '.git')) { repos.add(resolve(dir)); return; }
+    if (depth === 0) return;
+    for (const e of ents) if (e.isDirectory() && !e.name.startsWith('.') && !SKIP_DIRS.has(e.name)) visit(join(dir, e.name), depth - 1);
+  };
+  roots.forEach(r => visit(r, 2));
+  const found = new Map<string, Worktree>();
+  await Promise.all([...repos].map(async r => {
+    const blocks = (await tryGit(r, ['worktree', 'list', '--porcelain'])).split(/\r?\n\r?\n/);
+    const main = /^worktree (.+)$/m.exec(blocks[0] ?? '')?.[1] ?? r;
+    for (const b of blocks) {
+      const p = /^worktree (.+)$/m.exec(b)?.[1];
+      if (!p || /^bare$/m.test(b)) continue;
+      const path = resolve(p);
+      found.set(path.toLowerCase(), {
+        path, repo: basename(resolve(main)),
+        branch: /^branch refs\/heads\/(.+)$/m.exec(b)?.[1] ?? 'detached', changes: 0, ahead: 0,
+      });
+    }
+  }));
+  const list = [...found.values()];
+  await Promise.all(list.map(async w => {
+    w.changes = (await tryGit(w.path, ['status', '--porcelain'])).split('\n').filter(Boolean).length;
+    if (!/^(main|master)$/.test(w.branch)) for (const m of ['main', 'master']) {
+      const n = (await tryGit(w.path, ['rev-list', '--count', 'HEAD', '--not', m])).trim();
+      if (n) { w.ahead = +n; break; }
+    }
+  }));
+  return list.sort((a, b) => a.repo.localeCompare(b.repo) || a.path.localeCompare(b.path));
+}
+
+/** spec: '' = auto (merge-base with main/master + working tree), 'ref' = merge-base with ref + working tree, 'a..b' = commit range */
+export async function resolveBase(wt: string, spec: string): Promise<Base> {
+  spec = spec.trim();
+  if (spec.includes('..')) {
+    const [a, b] = spec.split(/\.{2,3}/);
+    return { from: (await git(wt, ['rev-parse', a])).trim(), to: (await git(wt, ['rev-parse', b || 'HEAD'])).trim(), label: spec };
+  }
+  let ref = spec;
+  if (!ref) {
+    for (const c of ['main', 'master', 'origin/main', 'origin/master']) {
+      if ((await tryGit(wt, ['rev-parse', '--verify', '-q', c])).trim()) { ref = c; break; }
+    }
+  }
+  ref ||= 'HEAD';
+  const from = (await tryGit(wt, ['merge-base', 'HEAD', ref])).trim() || (await tryGit(wt, ['rev-parse', ref])).trim() || EMPTY_TREE;
+  const head = (await tryGit(wt, ['rev-parse', 'HEAD'])).trim();
+  return { from, label: from === head ? 'uncommitted changes' : `${ref} → working tree` };
+}
+
+const range = (b: Base) => (b.to ? [b.from, b.to] : [b.from]);
+
+async function untracked(wt: string): Promise<string[]> {
+  return (await tryGit(wt, ['ls-files', '--others', '--exclude-standard'])).split('\n').map(s => s.trim()).filter(Boolean);
+}
+
+/** cheap fingerprint of the diff, used for live polling */
+export async function signature(wt: string, base: Base): Promise<string> {
+  const [d, u] = await Promise.all([tryGit(wt, ['diff', '--no-color', ...range(base)]), base.to ? [] : untracked(wt)]);
+  const marks = u.map(p => { try { const s = statSync(join(wt, p)); return `${p}:${s.mtimeMs}:${s.size}`; } catch { return p; } });
+  return sha1(base.from + (base.to ?? '') + d + marks.join('|'));
+}
+
+export async function collectDiff(wt: string, base: Base): Promise<Map<string, DiffFile>> {
+  const files = new Map<string, DiffFile>();
+  const [numstat, unified] = await Promise.all([
+    git(wt, ['diff', '--no-renames', '--numstat', ...range(base)]),
+    git(wt, ['diff', '--no-renames', '--no-color', '--no-ext-diff', '-U1000000', ...range(base), '--', '.', ...EXCLUDE]),
+  ]);
+  for (const line of numstat.split('\n')) {
+    const m = /^(\S+)\t(\S+)\t(.+)$/.exec(line.trimEnd());
+    if (!m) continue;
+    files.set(m[3], { path: m[3], status: 'M', add: +m[1] || 0, del: +m[2] || 0, binary: m[1] === '-' });
+  }
+  for (const [path, f] of parseUnified(unified)) {
+    const cur = files.get(path) ?? { path, status: 'M', add: 0, del: 0 };
+    files.set(path, { ...cur, status: f.status, rows: f.rows });
+  }
+  for (const f of files.values()) if (!f.rows && !f.binary) {
+    // noise files are excluded from the big diff; still need A/D status
+    f.status = f.del && !f.add ? 'D' : f.add && !f.del ? 'A' : 'M';
+  }
+  if (!base.to) for (const p of await untracked(wt)) {
+    let text = '';
+    try { if (statSync(join(wt, p)).size < 1_000_000) text = readFileSync(join(wt, p), 'utf8'); } catch { continue; }
+    if (text.includes('\0')) { files.set(p, { path: p, status: 'A', add: 0, del: 0, binary: true }); continue; }
+    const lines = text.replace(/\r/g, '').split('\n');
+    if (lines.at(-1) === '') lines.pop();
+    files.set(p, {
+      path: p, status: 'A', add: lines.length, del: 0,
+      rows: NOISE.test(p) ? undefined : lines.map((s, i) => ({ t: '+', n: i + 1, s })),
+    });
+  }
+  return files;
+}
+
+export function parseUnified(text: string): Map<string, { status: 'A' | 'M' | 'D'; rows: Row[] }> {
+  const out = new Map<string, { status: 'A' | 'M' | 'D'; rows: Row[] }>();
+  let cur: { status: 'A' | 'M' | 'D'; rows: Row[]; path: string; hunk: boolean } | undefined;
+  let o = 0, n = 0;
+  const unq = (s: string) => (s.startsWith('"') ? s.slice(1, -1) : s);
+  for (const raw of text.split('\n')) {
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    if (line.startsWith('diff --git ')) { cur = { status: 'M', rows: [], path: '', hunk: false }; continue; }
+    if (!cur) continue;
+    if (!cur.hunk) {
+      if (line.startsWith('new file mode')) cur.status = 'A';
+      else if (line.startsWith('deleted file mode')) cur.status = 'D';
+      else if (line.startsWith('--- ') && line !== '--- /dev/null') cur.path = unq(line.slice(4)).replace(/^a\//, '');
+      else if (line.startsWith('+++ ')) {
+        if (line !== '+++ /dev/null') cur.path = unq(line.slice(4)).replace(/^b\//, '');
+        out.set(cur.path, cur);
+      } else if (line.startsWith('@@')) {
+        const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line)!;
+        o = Math.max(1, +m[1]); n = Math.max(1, +m[2]); cur.hunk = true;
+      }
+      continue;
+    }
+    if (line.startsWith('@@')) { const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line)!; o = +m[1]; n = +m[2]; continue; }
+    const t = line[0], s = line.slice(1);
+    if (t === ' ') cur.rows.push({ t, o: o++, n: n++, s });
+    else if (t === '-') cur.rows.push({ t, o: o++, s });
+    else if (t === '+') cur.rows.push({ t, n: n++, s });
+  }
+  for (const v of out.values()) delete (v as { hunk?: boolean }).hunk;
+  return out;
+}
+
+export async function listSource(wt: string): Promise<string[]> {
+  return (await tryGit(wt, ['ls-files', '-co', '--exclude-standard'])).split('\n').map(s => s.trim()).filter(Boolean);
+}

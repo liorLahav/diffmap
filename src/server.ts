@@ -1,0 +1,218 @@
+import { createServer } from 'node:http';
+import type { ServerResponse } from 'node:http';
+import { readFileSync, writeFileSync, statSync, existsSync } from 'node:fs';
+import { join, normalize, extname, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { exec } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { scanWorktrees, resolveBase, signature, collectDiff, listSource, NOISE } from './git.ts';
+import type { Worktree, DiffFile } from './git.ts';
+import { parseFile, markChanges, skim, buildFlows, describe, fileKind, isCode, isTest } from './analyze.ts';
+import type { FileInfo, Flow, Row, Block } from './analyze.ts';
+import { cache, summarize, jobOf, enabled as claudeEnabled } from './claude.ts';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const PORT = Number(process.env.PORT ?? 4317);
+const CONFIG = join(ROOT, 'config.json');
+const sha1 = (s: string) => createHash('sha1').update(s).digest('hex');
+
+const config: { roots: string[] } = existsSync(CONFIG) ? JSON.parse(readFileSync(CONFIG, 'utf8')) : { roots: [homedir()] };
+
+let worktrees: Worktree[] = [];
+let scannedAt = 0;
+async function getWorktrees(force = false) {
+  if (force || Date.now() - scannedAt > 5000) { worktrees = await scanWorktrees(config.roots); scannedAt = Date.now(); }
+  return worktrees;
+}
+
+// ---- review building ----
+interface Review {
+  sig: string; model: Record<string, unknown>; diff: Map<string, DiffFile>; files: Map<string, FileInfo>;
+  skims: Map<string, { blocks: Block[]; unitRows: Record<string, [number, number]> }>;
+  claudeReq: Parameters<typeof summarize>[1];
+  unitKeys: Map<string, string>; flowKeys: Map<string, string>;
+}
+const reviews = new Map<string, Review>();
+const parsed = new Map<string, { key: string; info: FileInfo }>();
+
+function parseCached(cacheKey: string, version: string, path: string, text: () => string): FileInfo {
+  const hit = parsed.get(cacheKey);
+  if (hit?.key === version) return hit.info;
+  const info = parseFile(path, text());
+  parsed.set(cacheKey, { key: version, info });
+  return info;
+}
+const newText = (rows: Row[]) => rows.filter(r => r.t !== '-').map(r => r.s).join('\n');
+const rowsText = (rows: Row[]) => rows.map(r => (r.t === ' ' ? '  ' : r.t + ' ') + r.s).join('\n');
+
+async function buildReview(wt: string, baseSpec: string): Promise<Review> {
+  const base = await resolveBase(wt, baseSpec);
+  const sig = await signature(wt, base);
+  const key = wt + '|' + baseSpec;
+  const prev = reviews.get(key);
+  if (prev?.sig === sig) return prev;
+
+  const diff = await collectDiff(wt, base);
+  const files = new Map<string, FileInfo>();
+  const analyzable = (p: string) => (isCode(p) || /\.(prisma|sql)$/i.test(p)) && !NOISE.test(p);
+  // whole repo source (cached by mtime) so flows can start at unchanged routes that reach changed code
+  for (const p of (await listSource(wt)).slice(0, 6000)) {
+    if (diff.has(p) || !isCode(p) || NOISE.test(p) || isTest(p)) continue;
+    const abs = join(wt, p);
+    let st;
+    try { st = statSync(abs); } catch { continue; }
+    if (st.size > 400_000) continue;
+    files.set(p, parseCached(abs, `${st.mtimeMs}:${st.size}`, p, () => readFileSync(abs, 'utf8')));
+  }
+  for (const u of [...files.values()].flatMap(f => f.units)) { u.change = undefined; u.core = false; }
+  const changed = new Set<string>();
+  const skims = new Map<string, Review['skims'] extends Map<string, infer V> ? V : never>();
+  for (const d of diff.values()) {
+    if (!d.rows || d.status === 'D' || !analyzable(d.path)) continue;
+    const text = newText(d.rows);
+    const info = parseCached(join(wt, d.path), sha1(text), d.path, () => text);
+    markChanges(info, d.rows);
+    files.set(d.path, info);
+    changed.add(d.path);
+    skims.set(d.path, skim(info, d.rows));
+  }
+  const { flows, byId } = buildFlows(files, changed);
+
+  // keys for Claude summaries: changed units keyed by their diff text, so edits re-summarize
+  const unitKey = new Map<string, string>();
+  const reqUnits: Review['claudeReq']['units'] = [];
+  for (const p of changed) {
+    const rows = diff.get(p)!.rows!, sk = skims.get(p)!;
+    for (const u of files.get(p)!.units) {
+      const r = sk.unitRows[u.id];
+      if (!u.change || !r || u.kind === 'imports') continue;
+      const slice = rows.slice(r[0], r[1] + 1);
+      const k = sha1(u.id + rowsText(slice));
+      unitKey.set(u.id, k);
+      reqUnits.push({ key: k, name: u.name, file: u.file, code: rowsText(slice.slice(0, 80)) + (slice.length > 80 ? '\n  …' : '') });
+    }
+  }
+  const flowKey = (f: Flow) => sha1(f.id + f.units.map(id => unitKey.get(id) ?? byId.get(id)!.hash).join());
+  const claudeReq = {
+    headlineKey: sig, units: reqUnits,
+    flows: flows.map(f => ({ key: flowKey(f), title: `${f.kind} ${f.title}`, path: f.units.slice(0, 8).map(id => byId.get(id)!.name).join(' -> ') })),
+  };
+
+  const sent = new Set<string>([...[...changed].flatMap(p => files.get(p)!.units.map(u => u.id)), ...flows.flatMap(f => f.units)]);
+  const units: Record<string, unknown> = {};
+  for (const id of sent) {
+    const u = byId.get(id)!;
+    units[id] = {
+      id, file: u.file, name: u.name, kind: u.kind, start: u.start, end: u.end, sig: u.sig, facts: u.facts,
+      change: u.change, core: u.core, calls: u.calls.filter(c => sent.has(c)), summary: describe(u),
+      ai: cache.units[unitKey.get(id) ?? ''],
+    };
+  }
+  const fileList = [...diff.values()].map(d => ({
+    path: d.path, status: d.status, add: d.add, del: d.del, binary: !!d.binary, loaded: !!d.rows,
+    kind: fileKind(d.path, files.get(d.path)),
+  }));
+  const model = {
+    wt, base: { label: base.label, from: base.from.slice(0, 8), to: base.to?.slice(0, 8) }, sig,
+    stats: { files: fileList.length, add: fileList.reduce((s, f) => s + f.add, 0), del: fileList.reduce((s, f) => s + f.del, 0) },
+    headline: cache.headlines[sig],
+    flows: flows.map(f => ({ ...f, ai: cache.flows[flowKey(f)] })),
+    units, files: fileList,
+  };
+  const review = { sig, model, diff, files, skims, claudeReq, unitKeys: unitKey, flowKeys: new Map(flows.map(f => [f.id, flowKey(f)])) };
+  reviews.set(key, review);
+  return review;
+}
+
+function withClaude(key: string, r: Review) {
+  // re-apply cached summaries (they may have arrived after the review was built)
+  const m = r.model as { headline?: string; flows: { ai?: string; id: string }[]; units: Record<string, { ai?: string }> };
+  m.headline = cache.headlines[r.claudeReq.headlineKey];
+  for (const f of m.flows) f.ai = cache.flows[r.flowKeys.get(f.id)!];
+  for (const [id, k] of r.unitKeys) if (m.units[id]) m.units[id].ai = cache.units[k];
+  const job = jobOf(key);
+  const missing = r.claudeReq.units.filter(u => !cache.units[u.key]).length + r.claudeReq.flows.filter(f => !cache.flows[f.key]).length
+    + (cache.headlines[r.claudeReq.headlineKey] ? 0 : 1);
+  return { ...m, claude: { ...job, enabled: claudeEnabled, missing } };
+}
+
+function fileView(r: Review, wt: string, path: string) {
+  const d = r.diff.get(path);
+  let rows = d?.rows;
+  let sk = r.skims.get(path);
+  if (!rows && !d) {
+    // unchanged file reached by a flow: show it as plain context
+    const info = r.files.get(path);
+    if (!info) return undefined;
+    rows = readFileSync(join(wt, path), 'utf8').replace(/\r/g, '').split('\n').map((s, i) => ({ t: ' ' as const, o: i + 1, n: i + 1, s }));
+    sk = skim(info, rows);
+  }
+  rows ??= [];
+  sk ??= skim(undefined, rows);
+  const ext = extname(path).slice(1).toLowerCase();
+  const lang = ({ ts: 'typescript', tsx: 'typescript', mts: 'typescript', cts: 'typescript', js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
+    json: 'json', sql: 'sql', md: 'markdown', yml: 'yaml', yaml: 'yaml', graphql: 'graphql', gql: 'graphql', css: 'css', scss: 'scss', html: 'html', py: 'python' } as Record<string, string>)[ext] ?? 'plaintext';
+  return { path, lang, rows, ...sk, status: d?.status ?? 'same', loaded: !!rows.length || !d };
+}
+
+// ---- http ----
+const send = (res: ServerResponse, code: number, body: unknown, type = 'application/json') => {
+  res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store' });
+  res.end(type === 'application/json' ? JSON.stringify(body) : (body as string | Buffer));
+};
+const MIME: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.ttf': 'font/ttf', '.json': 'application/json', '.svg': 'image/svg+xml' };
+function serveStatic(res: ServerResponse, dir: string, rel: string) {
+  const file = normalize(join(dir, rel));
+  if (!file.startsWith(normalize(dir))) return send(res, 403, 'forbidden', 'text/plain');
+  try { send(res, 200, readFileSync(file), MIME[extname(file)] ?? 'application/octet-stream'); } catch { send(res, 404, 'not found', 'text/plain'); }
+}
+const readBody = (req: import('node:http').IncomingMessage) => new Promise<string>(r => { let b = ''; req.on('data', c => (b += c)); req.on('end', () => r(b)); });
+
+async function knownWt(p: string | null): Promise<string> {
+  const wt = resolve(p ?? '');
+  const ok = (l: Worktree[]) => l.some(w => w.path.toLowerCase() === wt.toLowerCase());
+  if (!ok(await getWorktrees()) && !ok(await getWorktrees(true))) throw Object.assign(new Error('unknown worktree'), { code: 400 });
+  return wt;
+}
+
+createServer(async (req, res) => {
+  const url = new URL(req.url ?? '/', 'http://x');
+  const q = url.searchParams;
+  try {
+    if (url.pathname === '/') return serveStatic(res, join(ROOT, 'public'), 'index.html');
+    if (url.pathname.startsWith('/vs/')) return serveStatic(res, join(ROOT, 'node_modules/monaco-editor/min/vs'), url.pathname.slice(4));
+    if (url.pathname === '/mermaid.min.js') return serveStatic(res, join(ROOT, 'node_modules/mermaid/dist'), 'mermaid.min.js');
+    if (!url.pathname.startsWith('/api/')) return serveStatic(res, join(ROOT, 'public'), url.pathname.slice(1));
+
+    if (url.pathname === '/api/worktrees') return send(res, 200, { roots: config.roots, worktrees: await getWorktrees(q.has('force')) });
+    if (url.pathname === '/api/roots' && req.method === 'POST') {
+      const roots = (JSON.parse(await readBody(req)).roots as string[]).map(r => resolve(r)).filter(r => existsSync(r));
+      config.roots = roots.length ? roots : [homedir()];
+      writeFileSync(CONFIG, JSON.stringify(config, null, 2));
+      return send(res, 200, { roots: config.roots, worktrees: await getWorktrees(true) });
+    }
+    const wt = await knownWt(q.get('wt'));
+    const baseSpec = q.get('base') ?? '';
+    const key = wt + '|' + baseSpec;
+    if (url.pathname === '/api/sig') {
+      const base = await resolveBase(wt, baseSpec);
+      return send(res, 200, { sig: await signature(wt, base), claude: jobOf(key) });
+    }
+    const r = await buildReview(wt, baseSpec);
+    if (url.pathname === '/api/review') return send(res, 200, withClaude(key, r));
+    if (url.pathname === '/api/file') {
+      const v = fileView(r, wt, q.get('path') ?? '');
+      return v ? send(res, 200, v) : send(res, 404, { error: 'file not in this change' });
+    }
+    if (url.pathname === '/api/summarize' && req.method === 'POST') { summarize(key, r.claudeReq); return send(res, 200, jobOf(key)); }
+    send(res, 404, { error: 'not found' });
+  } catch (e) {
+    const err = e as Error & { code?: number };
+    send(res, typeof err.code === 'number' ? err.code : 500, { error: err.message });
+  }
+}).listen(PORT, '127.0.0.1', () => {
+  const link = `http://localhost:${PORT}`;
+  console.log(`diffmap → ${link}  (roots: ${config.roots.join(', ')})`);
+  if (!process.env.NO_OPEN) exec(process.platform === 'win32' ? `start "" "${link}"` : process.platform === 'darwin' ? `open ${link}` : `xdg-open ${link}`);
+});

@@ -1,0 +1,159 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseFile, markChanges, buildFlows, skim, describe } from '../src/analyze.ts';
+import type { FileInfo, Row } from '../src/analyze.ts';
+import { parseUnified } from '../src/git.ts';
+
+const controller = `import { Controller, Post, Get, Body } from '@nestjs/common';
+import { OrdersService } from './orders.service';
+
+@Controller('orders')
+export class OrdersController {
+  constructor(private readonly ordersService: OrdersService) {}
+
+  @Post()
+  create(@Body() dto: any) {
+    return this.ordersService.create(dto);
+  }
+
+  @Get(':id')
+  find(id: string) {
+    return this.ordersService.find(id);
+  }
+}
+`;
+const service = `import { Injectable } from '@nestjs/common';
+import axios from 'axios';
+
+@Injectable()
+export class OrdersService {
+  constructor(private prisma: PrismaService, @InjectQueue('email') private mail: Queue) {}
+
+  async create(dto: any) {
+    if (!dto.items.length) throw new Error('empty');
+    const order = await this.prisma.order.create({ data: dto });
+    await this.mail.add('confirm', { id: order.id });
+    await axios.post('https://api.stripe.com/v1/charges', { amount: this.fmt(order.total) });
+    return order;
+  }
+
+  find(id: string) {
+    return this.prisma.order.findUnique({ where: { id } });
+  }
+
+  private fmt(x: number) {
+    return x.toFixed(2);
+  }
+}
+`;
+const processor = `@Processor('email')
+export class EmailProcessor {
+  @Process('confirm')
+  async handle(job: any) {
+    await fetch('https://mail.example.com/send', { method: 'POST', body: JSON.stringify(job.data) });
+  }
+}
+`;
+const migration = `export class AddOrders1700000000000 implements MigrationInterface {
+  async up(q: QueryRunner) {
+    await q.query(\`CREATE TABLE "orders" (id int primary key, total numeric)\`);
+  }
+}
+`;
+const express = `import { Router } from 'express';
+export const router = Router();
+router.get('/health', (req, res) => res.send('ok'));
+`;
+
+const added = (text: string): Row[] => text.split('\n').map((s, i) => ({ t: '+', n: i + 1, s }));
+const same = (text: string): Row[] => text.split('\n').map((s, i) => ({ t: ' ', o: i + 1, n: i + 1, s }));
+/** service: create() and fmt() bodies are new, find() unchanged */
+const serviceRows = (): Row[] => {
+  const lines = service.split('\n');
+  const newLines = new Set([9, 10, 11, 12, 13, 21]);
+  return lines.map((s, i) => (newLines.has(i + 1) ? { t: '+', n: i + 1, s } : { t: ' ', o: i + 1, n: i + 1, s }));
+};
+
+function analyze() {
+  const files = new Map<string, FileInfo>();
+  const changed = new Set<string>();
+  const add = (path: string, text: string, rows: Row[], isChanged: boolean) => {
+    const info = parseFile(path, text);
+    markChanges(info, rows);
+    files.set(path, info);
+    if (isChanged) changed.add(path);
+    return info;
+  };
+  const ctrl = add('src/orders/orders.controller.ts', controller, same(controller), false);
+  const svc = add('src/orders/orders.service.ts', service, serviceRows(), true);
+  const proc = add('src/jobs/email.processor.ts', processor, added(processor), true);
+  const mig = add('src/migrations/1700000000000-AddOrders.ts', migration, added(migration), true);
+  const exp = add('src/routes.ts', express, added(express), true);
+  return { files, changed, ctrl, svc, proc, mig, exp, ...buildFlows(files, changed) };
+}
+
+const facts = (info: FileInfo, name: string) => info.units.find(u => u.name === name)!.facts.map(f => `${f.kind}:${f.target}${f.op ? ':' + f.op : ''}`);
+
+test('detects routes, DB access, queues, outside calls, migrations', () => {
+  const a = analyze();
+  assert.deepEqual(facts(a.ctrl, 'OrdersController.create'), ['route:POST /orders']);
+  assert.deepEqual(facts(a.ctrl, 'OrdersController.find'), ['route:GET /orders/:id']);
+  assert.deepEqual(facts(a.svc, 'OrdersService.create').sort(), ['db:order:write', 'http:POST api.stripe.com', 'publish:queue email'].sort());
+  assert.deepEqual(facts(a.svc, 'OrdersService.find'), ['db:order:read']);
+  assert.deepEqual(facts(a.proc, 'EmailProcessor.handle').sort(), ['http:POST mail.example.com', 'trigger:queue email']);
+  assert.ok(a.mig.isMigration);
+  assert.ok(facts(a.mig, 'AddOrders1700000000000.up').includes('migration:orders:create'));
+  assert.ok(a.exp.units.some(u => u.facts.some(f => f.kind === 'route' && f.target === 'GET /health')));
+});
+
+test('flows start at entry points and follow calls into changed code', () => {
+  const a = analyze();
+  const post = a.flows.find(f => f.title === 'POST /orders')!;
+  assert.equal(post.status, 'affected'); // route itself unchanged, the service below it changed
+  assert.deepEqual(post.units, ['src/orders/orders.controller.ts#OrdersController.create', 'src/orders/orders.service.ts#OrdersService.create', 'src/orders/orders.service.ts#OrdersService.fmt']);
+  assert.ok(!a.flows.some(f => f.title === 'GET /orders/:id'), 'untouched path is not a flow');
+  const job = a.flows.find(f => f.title === 'queue email')!;
+  assert.equal(job.kind, 'async');
+  assert.equal(job.status, 'new');
+  assert.ok(a.flows.some(f => f.kind === 'migration'));
+  assert.equal(a.flows.at(-1)!.status, 'affected', 'affected flows are read last');
+});
+
+test('skim keeps core logic as code and folds helpers / unchanged code', () => {
+  const a = analyze();
+  const { blocks } = skim(a.svc, serviceRows());
+  const byUnit = (name: string) => blocks.find(b => b.unit === `src/orders/orders.service.ts#${name}`)!;
+  assert.equal(byUnit('OrdersService.create').code, true);
+  assert.equal(byUnit('OrdersService.fmt').code, false, 'small changed helper is folded');
+  assert.equal(byUnit('OrdersService.fmt').changed, true);
+  assert.equal(byUnit('OrdersService.find').code, false, 'unchanged method is folded');
+  assert.equal(byUnit('imports').code, false);
+  assert.match(describe(a.svc.units.find(u => u.name === 'OrdersService.find')!), /find — reads order/);
+  // the whole unchanged controller class collapses into one block
+  const c = skim(a.ctrl, same(controller)).blocks.filter(b => b.unit);
+  assert.equal(c.length, 2); // imports + class
+});
+
+test('parses a unified diff into rows with line numbers', () => {
+  const d = parseUnified(`diff --git a/x.ts b/x.ts
+index 1..2 100644
+--- a/x.ts
++++ b/x.ts
+@@ -1,3 +1,3 @@
+ a
+-b
++B
+ c
+diff --git a/new.ts b/new.ts
+new file mode 100644
+--- /dev/null
++++ b/new.ts
+@@ -0,0 +1,1 @@
++hello
+`);
+  assert.deepEqual(d.get('x.ts')!.rows, [
+    { t: ' ', o: 1, n: 1, s: 'a' }, { t: '-', o: 2, s: 'b' }, { t: '+', n: 2, s: 'B' }, { t: ' ', o: 3, n: 3, s: 'c' },
+  ]);
+  assert.equal(d.get('new.ts')!.status, 'A');
+  assert.deepEqual(d.get('new.ts')!.rows, [{ t: '+', n: 1, s: 'hello' }]);
+});
