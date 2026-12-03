@@ -7,7 +7,7 @@ import { NOISE } from './analyze.ts';
 export { NOISE };
 
 export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
-const EXCLUDE = ['**/package-lock.json', '**/yarn.lock', '**/pnpm-lock.yaml', '**/dist/**', '**/build/**', '**/coverage/**', '**/*.min.js', '**/*.map', '**/*.snap', '**/generated/**', '**/__generated__/**']
+const EXCLUDE = ['**/package-lock.json', '**/yarn.lock', '**/pnpm-lock.yaml', '**/dist/**', '**/build/**', '**/coverage/**', '**/*.min.js', '**/*.map', '**/*.snap', '**/generated/**', '**/__generated__/**', '.diffmap/**']
   .map(g => `:(exclude,glob)${g}`);
 
 export function git(cwd: string, args: string[]): Promise<string> {
@@ -82,7 +82,7 @@ export async function resolveBase(wt: string, spec: string): Promise<Base> {
 const range = (b: Base) => (b.to ? [b.from, b.to] : [b.from]);
 
 async function untracked(wt: string): Promise<string[]> {
-  return (await tryGit(wt, ['ls-files', '--others', '--exclude-standard'])).split('\n').map(s => s.trim()).filter(Boolean);
+  return (await tryGit(wt, ['ls-files', '--others', '--exclude-standard', '--', '.', ...EXCLUDE])).split('\n').map(s => s.trim()).filter(Boolean);
 }
 
 /** cheap fingerprint of the diff, used for live polling */

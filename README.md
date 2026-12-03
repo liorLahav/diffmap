@@ -8,6 +8,8 @@ npm start          # opens http://localhost:4317
 ```
 
 - **Left:** every repo/worktree under the scanned folders (default: your home folder, 2 levels deep, plus `git worktree list` of each repo). Badges: uncommitted files, commits not on main. Add folders at the bottom.
+- **Tasks:** the change is split by what you were working on, not by file type. Best: run **`/diffmap-notes`** in the Claude Code session that made the change (skill in `skill/diffmap-notes`, copy it to `~/.claude/skills/`). It writes `.diffmap/notes.json`: goal, tasks, one line per changed function, decisions you did not ask for, questions to check. Without notes, files are grouped by feature folder (`src/gigs`, `src/users`…), shared code joining the one feature that calls it. Files the notes miss are listed apart; notes older than the code get a warning.
+- **Code colours:** lines that touch the DB (yellow), queues/events (pink), outside services (teal), routes (blue) and lines that fail or stop early (orange) get a bar and a tag. **Shorten code** (top bar) hides types, decorators, `private readonly`, `as X` casts and long object/array literals behind `⋯`; hover to see them.
 - **Overview:** what the change does, then **"Read in this order"**: one card per entry point (route, job/event handler, migration/schema, other changed logic), with what it touches (tables, queues, outside calls). Unchanged routes that now run changed code are listed after them. Then a map of the whole change.
 - **Flow reader:** click a card: a diagram plus the code in call order (route → service → repository). Changed core logic is shown as code. Helpers, unchanged code, imports and types are folded to one line; click to expand.
 - **Files:** the classic per-file view: a skim view and a full Monaco diff.

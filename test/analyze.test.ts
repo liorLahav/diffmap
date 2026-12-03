@@ -157,3 +157,30 @@ new file mode 100644
   assert.equal(d.get('new.ts')!.status, 'A');
   assert.deepEqual(d.get('new.ts')!.rows, [{ t: '+', n: 1, s: 'hello' }]);
 });
+
+test('shortenings hide types, decorators and long literals', async () => {
+  const { shortenings } = await import('../src/analyze.ts');
+  const t = `export class A {
+  constructor(private readonly gigs: GigsService) {}
+  createGig(@Args('title') title: string, price?: number): Promise<Gig> {
+    const x = y as Foo;
+    return this.gigs.create({
+      title,
+      price,
+      a: 1,
+      b: 2,
+      c: { d: 1 },
+    });
+  }
+}`;
+  const lines = t.split('\n');
+  const got = shortenings('a.ts', t).map(s => (s.line === s.endLine ? lines[s.line - 1].slice(s.col, s.endCol) : `L${s.line}-${s.endLine}`) + ' => ' + s.text);
+  assert.deepEqual(got, [
+    'private readonly gigs: GigsService => gigs⋯',
+    "@Args('title') title: string => title⋯",
+    'price?: number => price?⋯',
+    ': Promise<Gig> => ⋯',
+    ' as Foo => ⋯',
+    'L5-11 => { ⋯ 5 fields }',
+  ]);
+});

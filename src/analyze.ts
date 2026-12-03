@@ -596,3 +596,41 @@ export function fileKind(p: string, info?: FileInfo): string {
   if (isCode(p)) return info && info.units.every(u => u.kind === 'type' || u.kind === 'imports') ? 'types' : 'logic';
   return 'other';
 }
+
+// ---- shortenings: noise a reader can skip, replaced inline by "⋯" (hover shows the original) ----
+export interface Short { line: number; col: number; endLine: number; endCol: number; text: string }
+export function shortenings(path: string, text: string): Short[] {
+  if (!/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i.test(path)) return [];
+  const sf = project.createSourceFile('/s/' + path, text, { overwrite: true });
+  const out: Short[] = [];
+  const at = (pos: number) => sf.getLineAndColumnAtPos(pos);
+  const add = (start: number, end: number, rep: string) => {
+    const a = at(start), b = at(end);
+    out.push({ line: a.line, col: a.column - 1, endLine: b.line, endCol: b.column - 1, text: rep });
+  };
+  try {
+    sf.forEachDescendant((n, walk) => {
+      // @Args('x') private readonly name: Type = 1  ->  name⋯
+      if (Node.isParameterDeclaration(n) && (n.getDecorators().length || n.getTypeNode() || n.getScope() || n.isReadonly())) {
+        const name = n.getNameNode();
+        if (Node.isIdentifier(name) && n.getStartLineNumber() === n.getEndLineNumber()) add(n.getStart(), n.getEnd(), (n.isRestParameter() ? '...' : '') + name.getText() + (n.hasQuestionToken() ? '?' : '') + '⋯');
+      }
+      // ): Promise<Foo[]> {  ->  )⋯ {
+      else if ((Node.isMethodDeclaration(n) || Node.isFunctionDeclaration(n) || Node.isArrowFunction(n) || Node.isFunctionExpression(n)) && n.getReturnTypeNode()) {
+        const t = n.getReturnTypeNode()!, colon = t.getPreviousSiblingIfKind(SyntaxKind.ColonToken);
+        if (colon) add(colon.getStart(), t.getEnd(), '⋯');
+      }
+      // x as Foo  ->  x⋯
+      else if (Node.isAsExpression(n) && n.getTypeNode()?.getText() !== 'const') add(n.getExpression().getEnd(), n.getEnd(), '⋯');
+      // long multi-line object / array literals  ->  { ⋯ 6 fields }
+      else if ((Node.isObjectLiteralExpression(n) || Node.isArrayLiteralExpression(n)) && n.getEndLineNumber() - n.getStartLineNumber() >= 5) {
+        const k = Node.isObjectLiteralExpression(n) ? n.getProperties().length : n.getElements().length;
+        add(n.getStart(), n.getEnd(), Node.isObjectLiteralExpression(n) ? `{ ⋯ ${k} field${k === 1 ? '' : 's'} }` : `[ ⋯ ${k} item${k === 1 ? '' : 's'} ]`);
+        walk.skip(); // nothing inside a folded literal
+      }
+    });
+  } finally { sf.forget(); }
+  // drop spans that overlap an earlier (outer) one
+  out.sort((a, b) => a.line - b.line || a.col - b.col);
+  return out.filter((s, i) => !out.slice(0, i).some(p => (s.line < p.endLine || (s.line === p.endLine && s.col < p.endCol)) && (s.line > p.line || (s.line === p.line && s.col >= p.col))));
+}

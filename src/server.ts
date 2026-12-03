@@ -8,9 +8,11 @@ import { exec } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { scanWorktrees, resolveBase, signature, collectDiff, listSource, NOISE } from './git.ts';
 import type { Worktree, DiffFile } from './git.ts';
-import { parseFile, markChanges, skim, buildFlows, describe, fileKind, isCode, isTest } from './analyze.ts';
+import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, isCode, isTest } from './analyze.ts';
 import type { FileInfo, Flow, Row, Block } from './analyze.ts';
 import { cache, summarize, jobOf, enabled as claudeEnabled } from './claude.ts';
+import { buildTasks } from './tasks.ts';
+import type { Notes } from './tasks.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PORT = Number(process.env.PORT ?? 4317);
@@ -43,12 +45,20 @@ function parseCached(cacheKey: string, version: string, path: string, text: () =
   parsed.set(cacheKey, { key: version, info });
   return info;
 }
+// notes written by the session that made the change (/diffmap-notes skill)
+function readNotes(wt: string): { notes?: Notes; mtime: number; error?: string } {
+  const p = join(wt, '.diffmap', 'notes.json');
+  let mtime = 0;
+  try { mtime = statSync(p).mtimeMs; } catch { return { mtime }; }
+  try { return { notes: JSON.parse(readFileSync(p, 'utf8')), mtime }; } catch (e) { return { mtime, error: (e as Error).message }; }
+}
+const liveSig = async (wt: string, base: Awaited<ReturnType<typeof resolveBase>>) => (await signature(wt, base)) + ':' + readNotes(wt).mtime;
 const newText = (rows: Row[]) => rows.filter(r => r.t !== '-').map(r => r.s).join('\n');
 const rowsText = (rows: Row[]) => rows.map(r => (r.t === ' ' ? '  ' : r.t + ' ') + r.s).join('\n');
 
 async function buildReview(wt: string, baseSpec: string): Promise<Review> {
   const base = await resolveBase(wt, baseSpec);
-  const sig = await signature(wt, base);
+  const sig = await liveSig(wt, base);
   const key = wt + '|' + baseSpec;
   const prev = reviews.get(key);
   if (prev?.sig === sig) return prev;
@@ -95,7 +105,7 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
   }
   const flowKey = (f: Flow) => sha1(f.id + f.units.map(id => unitKey.get(id) ?? byId.get(id)!.hash).join());
   const claudeReq = {
-    headlineKey: sig, units: reqUnits,
+    headlineKey: sig.split(':')[0], units: reqUnits,
     flows: flows.map(f => ({ key: flowKey(f), title: `${f.kind} ${f.title}`, path: f.units.slice(0, 8).map(id => byId.get(id)!.name).join(' -> ') })),
   };
 
@@ -113,12 +123,18 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
     path: d.path, status: d.status, add: d.add, del: d.del, binary: !!d.binary, loaded: !!d.rows,
     kind: fileKind(d.path, files.get(d.path)),
   }));
+  const { notes, mtime: notesAt, error: notesError } = readNotes(wt);
+  for (const [id, line] of Object.entries(notes?.units ?? {})) if (units[id]) (units[id] as { note?: string }).note = line;
+  const tasks = buildTasks(files, [...diff.keys()].filter(p => !NOISE.test(p)), flows, byId, notes);
+  // notes are stale when a changed file was edited after they were written
+  const stale = notesAt ? [...diff.keys()].filter(p => { try { return statSync(join(wt, p)).mtimeMs > notesAt + 1000; } catch { return false; } }) : [];
   const model = {
     wt, base: { label: base.label, from: base.from.slice(0, 8), to: base.to?.slice(0, 8) }, sig,
     stats: { files: fileList.length, add: fileList.reduce((s, f) => s + f.add, 0), del: fileList.reduce((s, f) => s + f.del, 0) },
-    headline: cache.headlines[sig],
+    headline: cache.headlines[sig.split(':')[0]],
     flows: flows.map(f => ({ ...f, ai: cache.flows[flowKey(f)] })),
-    units, files: fileList,
+    units, files: fileList, tasks,
+    notes: notes ? { goal: notes.goal, decisions: notes.decisions ?? [], questions: notes.questions ?? [], stale } : notesError ? { error: notesError } : undefined,
   };
   const review = { sig, model, diff, files, skims, claudeReq, unitKeys: unitKey, flowKeys: new Map(flows.map(f => [f.id, flowKey(f)])) };
   reviews.set(key, review);
@@ -153,7 +169,10 @@ function fileView(r: Review, wt: string, path: string) {
   const ext = extname(path).slice(1).toLowerCase();
   const lang = ({ ts: 'typescript', tsx: 'typescript', mts: 'typescript', cts: 'typescript', js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
     json: 'json', sql: 'sql', md: 'markdown', yml: 'yaml', yaml: 'yaml', graphql: 'graphql', gql: 'graphql', css: 'css', scss: 'scss', html: 'html', py: 'python' } as Record<string, string>)[ext] ?? 'plaintext';
-  return { path, lang, rows, ...sk, status: d?.status ?? 'same', loaded: !!rows.length || !d };
+  // what each line does (DB, queue, outside call…), keyed by new-file line number, for colouring
+  const effects: Record<number, { kind: string; text: string }> = {};
+  for (const u of r.files.get(path)?.units ?? []) for (const f of u.facts) effects[f.line] ??= { kind: f.kind, text: (f.op ? f.op + ' ' : '') + f.target };
+  return { path, lang, rows, ...sk, effects, shorts: shortenings(path, newText(rows)), status: d?.status ?? 'same', loaded: !!rows.length || !d };
 }
 
 // ---- http ----
@@ -197,7 +216,7 @@ createServer(async (req, res) => {
     const key = wt + '|' + baseSpec;
     if (url.pathname === '/api/sig') {
       const base = await resolveBase(wt, baseSpec);
-      return send(res, 200, { sig: await signature(wt, base), claude: jobOf(key) });
+      return send(res, 200, { sig: await liveSig(wt, base), claude: jobOf(key) });
     }
     const r = await buildReview(wt, baseSpec);
     if (url.pathname === '/api/review') return send(res, 200, withClaude(key, r));

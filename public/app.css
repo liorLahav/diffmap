@@ -147,3 +147,43 @@ pre.err { color: var(--delm); white-space: pre-wrap; font-size: 11px; }
 .fhead .path { font-family: var(--mono); color: var(--bright); }
 #monaco { height: calc(100vh - 170px); border: 1px solid var(--line); }
 .box { border: 1px solid var(--line); border-radius: 3px; overflow: hidden; }
+
+/* tasks / notes */
+.warn { background: #3a2f12; border-left: 3px solid #cca700; padding: 6px 10px; margin: 8px 0; color: #e8d9a8; }
+.why { color: var(--muted, #9d9d9d); font-size: 12.5px; margin-top: 3px; }
+.st-extra { background: #4a2a10; color: #f0b37e; }
+.qs { margin: 4px 0 0 18px; padding: 0; } .qs li { margin: 3px 0; }
+.decs { display: grid; gap: 6px; }
+.dec { background: #252526; border: 1px solid #333; padding: 6px 10px; border-radius: 4px; }
+.dec a { display: block; font-size: 12px; margin-top: 2px; cursor: pointer; }
+
+/* colour by meaning: a bar, a tint and a tag on lines that touch the DB, queues, outside services, or fail */
+.ln.fxl { box-shadow: inset 3px 0 0 var(--fxc); background-image: linear-gradient(90deg, color-mix(in srgb, var(--fxc) 14%, transparent), transparent 70%); }
+.ln.fxl .src { font-weight: 600; }
+.fxtag { margin-left: auto; position: sticky; right: 0; padding: 0 8px; font: 11px/19px 'Segoe UI', system-ui, sans-serif; color: var(--fxc); background: var(--bg); border-left: 1px solid color-mix(in srgb, var(--fxc) 40%, transparent); }
+.fx-db { --fxc: #e5c07b; } .fx-async { --fxc: #e06cc0; } .fx-http { --fxc: #4ec9b0; } .fx-route { --fxc: #4fc1ff; } .fx-migration { --fxc: #f48771; } .fx-guard { --fxc: #ff8a3d; } .fx-logic { --fxc: #9cdcfe; }
+.cut { color: #6e7681; background: #2d2d30; border-radius: 3px; padding: 0 2px; margin: 0 1px; cursor: help; font-weight: 400; }
+.cut:hover { color: var(--bright); background: #3a3d41; }
+
+/* code reading pass: calmer added code, clearer hierarchy, thin scrollbars */
+.code { font-size: 13px; line-height: 20px; scrollbar-width: thin; scrollbar-color: #424242 transparent; }
+.code.allnew .ln.ta { background: none; }
+.code.allnew .ln.ta .mk { color: transparent; box-shadow: inset 2px 0 0 #2ea04366; }
+.code.allnew .ln .no:first-child { display: none; }
+.ln:hover { background-color: #ffffff08; }
+.ln.fxl .src { font-weight: 500; }
+.fxtag { border-radius: 0; letter-spacing: .2px; }
+.unit { border-radius: 6px; overflow: hidden; transition: border-color .15s; }
+.unit:hover { border-color: #4a4a4a; }
+.uh { padding: 8px 12px; background: #2b2b2c; }
+.uh b { font-size: 13.5px; }
+.usum { padding: 8px 12px; font-size: 13.5px; line-height: 1.5; color: var(--bright); background: #232324; }
+.usum .ai { color: #d7ba7d; }
+.fold { padding: 7px 12px; border-top: 0; border-bottom: 1px solid #333; transition: background .12s; }
+.fxlegend { display: flex; flex-wrap: wrap; gap: 14px; margin: 10px 0 12px; font-size: 11.5px; color: var(--muted); }
+.fxlegend span { display: inline-flex; align-items: center; gap: 6px; }
+.fxlegend span[class^="fx-"]::before { content: ''; width: 3px; height: 12px; background: var(--fxc); border-radius: 1px; }
+.fxlegend span[class^="fx-"] { color: var(--fxc); }
+.fxlegend .cutk { color: #8b8b8b; }
+.card { transition: border-color .15s, transform .15s; }
+.card:hover { transform: translateY(-1px); }

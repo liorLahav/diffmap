@@ -7,9 +7,11 @@ const store = {
 };
 const S = {
   wts: [], roots: [], wt: store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
-  sig: null, cv: -1, lastSigChange: 0, auto: store.get('auto', true), autoFired: null, fileMode: 'skim', filter: '',
+  sig: null, cv: -1, lastSigChange: 0, auto: store.get('auto', true), short: store.get('short', true), autoFired: null, fileMode: 'skim', filter: '',
 };
 const U = id => S.review?.units[id];
+const say = u => u.note || u.ai || u.summary;
+const sayMark = u => u.note ? '<span class="ai" title="from the session notes">✎</span>' : u.ai ? '<span class="ai" title="written by Claude">✦</span>' : '';
 const api = async (path, params = {}, opts) => {
   const u = new URL(path, location.origin);
   for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v ?? '');
@@ -132,6 +134,7 @@ function renderTop() {
     ${pill}
     ${c?.enabled ? `<button class="ghost" id="sumBtn" ${c.state === 'running' ? 'disabled' : ''}>Summarize with Claude</button>
       <label title="Run Claude Code automatically once the diff has been quiet for 15s"><input type="checkbox" id="auto" ${S.auto ? 'checked' : ''}> auto</label>` : ''}
+    <label title="Hide types, decorators and long literals in code (hover ⋯ to see them)"><input type="checkbox" id="short" ${S.short ? 'checked' : ''}> shorten code</label>
     <span class="live" id="live" title="refreshes when files change">● live</span>`;
   const hash = location.hash || '#/';
   $('#tabs').innerHTML = [['#/', 'Overview', !hash.startsWith('#/files')], ['#/files/', 'Files', hash.startsWith('#/files')]]
@@ -149,12 +152,14 @@ async function route(keepScroll) {
   lastRoute = raw;
   renderTop();
   if (h.startsWith('#/flow/')) await renderFlow(h.slice(7));
+  else if (h.startsWith('#/task/')) await renderTask(h.slice(7));
   else if (h.startsWith('#/files/')) await renderFiles(h.slice(8));
   else await renderOverview();
   view.scrollTop = scroll;
 }
 window.addEventListener('hashchange', () => route(false));
 const go = h => { location.hash = h; };
+const goTask = id => go('#/task/' + encodeURIComponent(id));
 const goFlow = id => go('#/flow/' + encodeURIComponent(id));
 const goFile = (p, line) => go('#/files/' + encodeURIComponent(p) + (line ? '?line=' + line : ''));
 
@@ -181,6 +186,38 @@ function card(f, i) {
     </div></div>`;
 }
 
+function taskCard(t, i) {
+  const fl = t.flows.map(id => S.review.flows.find(f => f.id === id)).filter(f => f && f.status !== 'affected');
+  const fx = uniqFacts(fl.flatMap(f => f.facts).filter(x => x.kind !== 'trigger')).slice(0, 8).map(chip).join('');
+  return `<div class="card task" data-task="${esc(t.id)}">
+    <div class="num">${i + 1}</div>
+    <div class="body">
+      <div class="row1"><span class="title">${esc(t.title)}</span>${t.asked === false ? '<span class="st st-extra" title="the user did not ask for this">not asked</span>' : ''}</div>
+      ${t.summary || t.why ? `<div class="sum">${esc(t.summary || t.why)}</div>` : ''}
+      ${t.summary && t.why ? `<div class="why">${esc(t.why)}</div>` : ''}
+      <div class="fx">${fx}<span class="muted">${t.read.length} code unit${t.read.length === 1 ? '' : 's'} · ${t.files.length} file${t.files.length === 1 ? '' : 's'}</span></div>
+    </div></div>`;
+}
+
+const LEGEND = '<div class="fxlegend"><span class="fx-db">DB</span><span class="fx-async">queue / event</span><span class="fx-http">outside call</span><span class="fx-route">route</span><span class="fx-guard">fails / stops</span><span class="cutk">⋯ hidden noise (hover)</span></div>';
+async function renderTask(tid) {
+  const t = S.review.tasks.find(x => x.id === tid);
+  if (!t) { go('#/'); return; }
+  const fl = t.flows.map(id => S.review.flows.find(f => f.id === id)).filter(Boolean);
+  const withCode = new Set(t.read.map(id => U(id)?.file));
+  const other = t.files.filter(p => !withCode.has(p));
+  const meta = p => S.review.files.find(f => f.path === p);
+  $('#view').innerHTML = `
+    <div class="crumbs"><a href="#/">← Overview</a></div>
+    <div class="flowhead"><h1>${esc(t.title)}</h1>${t.asked === false ? '<span class="st st-extra">not asked</span>' : ''}</div>
+    ${t.summary ? `<div class="sum">${esc(t.summary)}</div>` : ''}${t.why ? `<div class="why">${esc(t.why)}</div>` : ''}
+    ${fl.length ? `<div class="fx">Runs from: ${fl.map(f => `<a data-flow="${esc(f.id)}" class="chip c-${f.kind === 'async' ? 'async' : f.kind === 'route' ? 'route' : f.kind === 'logic' ? 'logic' : 'migration'}">${esc(short(f.title, 50))}</a>`).join('')}</div>` : ''}
+    ${LEGEND}
+    <div id="units">${t.read.map(unitShell).join('')}</div>
+    ${other.length ? `<h2>Other files in this task</h2>${other.map(p => `<div class="f"><a data-file="${esc(p)}"><span class="s-${meta(p)?.status}">${meta(p)?.status ?? ''}</span> ${esc(p)}</a> <span class="muted">+${meta(p)?.add ?? 0} −${meta(p)?.del ?? 0}</span></div>`).join('')}` : ''}`;
+  await Promise.all(t.read.map(fillUnit));
+}
+
 async function renderOverview() {
   const r = S.review;
   const main = r.flows.filter(f => f.status !== 'affected'), affected = r.flows.filter(f => f.status === 'affected');
@@ -196,26 +233,22 @@ async function renderOverview() {
     [count(f => f.kind === 'db' && f.op === 'write'), 'tables written', 'db'],
     [count(f => f.kind === 'http'), 'outside calls', 'http'],
   ].filter(([n]) => n).map(([n, t, k]) => `<span class="chip big c-${k}">${n} ${t}</span>`).join('');
-  const inFlow = new Set(r.flows.flatMap(f => f.units.map(id => U(id)?.file)));
-  const rest = r.files.filter(f => !inFlow.has(f.path));
-  const groups = {};
-  rest.forEach(f => (groups[f.kind] ??= []).push(f));
-  const ORDER = ['logic', 'wiring', 'types', 'schema', 'migrations', 'tests', 'config', 'docs', 'other', 'noise'];
-  const LABEL = { logic: 'Code not reached by any flow (imports, small edits)', wiring: 'Wiring (modules, entry files)', types: 'Types / DTOs', schema: 'API / DB schema', migrations: 'Migrations', tests: 'Tests', config: 'Config', docs: 'Docs', other: 'Other', noise: 'Generated / lock files' };
+  const n = r.notes;
   $('#view').innerHTML = `
-    <div class="headline">${r.headline ? esc(r.headline) : esc(fallbackHeadline(r))}</div>
-    ${!r.headline && r.claude.enabled ? '<div class="muted">Plain-English summaries appear when Claude finishes.</div>' : ''}
+    <div class="headline">${esc(n?.goal || r.headline || fallbackHeadline(r))}</div>
+    ${n?.error ? `<div class="warn">.diffmap/notes.json is not valid JSON: ${esc(n.error)}</div>` : ''}
+    ${n?.stale?.length ? `<div class="warn">Notes are older than ${n.stale.length} changed file${n.stale.length > 1 ? 's' : ''}. Run /diffmap-notes again in that session.</div>` : ''}
+    ${!n && !r.headline && r.claude.enabled ? '<div class="muted">Plain-English summaries appear when Claude finishes. Run /diffmap-notes in the session that made the change to group it by task.</div>' : ''}
     <div class="chips">${big}</div>
-    <h2>Read in this order (${main.length})</h2>
-    <div class="cards">${main.map(card).join('') || '<div class="muted">Nothing here: no changed code reached from a route, job or migration.</div>'}</div>
+    <h2>${r.tasks.length} task${r.tasks.length === 1 ? '' : 's'} in this change${r.tasks[0]?.source === 'auto' ? ' <span class="muted">(grouped by feature folder; no session notes)</span>' : ''}</h2>
+    <div class="cards">${r.tasks.map(taskCard).join('')}</div>
+    ${n?.questions?.length ? `<h2>Check these</h2><ul class="qs">${n.questions.map(q => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
+    ${n?.decisions?.length ? `<h2>Decisions you did not ask for</h2><div class="decs">${n.decisions.map(d => `<div class="dec"><b>${esc(d.chose)}</b>${d.instead ? ` <span class="muted">instead of</span> ${esc(d.instead)}` : ''}${d.why ? `<div class="muted">${esc(d.why)}</div>` : ''}${d.file ? `<a data-file="${esc(d.file)}">${esc(d.file)}</a>` : ''}</div>`).join('')}</div>` : ''}
     ${affected.length ? `<details class="more"><summary>${affected.length} unchanged route/job${affected.length > 1 ? 's' : ''} that now run changed code</summary>
-      <div class="cards">${affected.map((f, i) => card(f, main.length + i)).join('')}</div></details>` : ''}
+      <div class="cards">${affected.map((f, i) => card(f, i)).join('')}</div></details>` : ''}
     <h2>Map</h2>
     <div class="legend"><span class="chip c-route">route</span><span class="chip c-async">job / queue / event (dashed = async)</span><span class="chip c-db">DB table</span><span class="chip c-migration">migration / schema</span><span class="chip c-http">outside service</span><span class="chip c-logic">changed file</span></div>
-    <div class="diagram" id="map"></div>
-    <h2>Also changed (${rest.length} files)</h2>
-    ${ORDER.filter(k => groups[k]).map(k => `<details class="filegroup"><summary>${LABEL[k]} (${groups[k].length})</summary>
-      ${groups[k].map(f => `<div class="f"><a data-file="${esc(f.path)}"><span class="s-${f.status}">${f.status}</span> ${esc(f.path)}</a> <span class="muted">+${f.add} −${f.del}</span></div>`).join('')}</details>`).join('') || '<div class="muted">Nothing else.</div>'}`;
+    <div class="diagram" id="map"></div>`;
   await drawMap();
 }
 
@@ -297,14 +330,48 @@ async function drawMap() {
 }
 
 // ---------- code rendering ----------
-async function codeHtml(rows, lang) {
+// colour by meaning: what a line does, so the eye finds DB / async / outside calls / guards without reading
+const FX_LABEL = { db: f => f.text.replace(/^write /, 'writes ').replace(/^read /, 'reads '), publish: f => 'sends ' + f.text, trigger: f => 'runs on ' + f.text,
+  http: f => 'calls ' + f.text, route: f => f.text, migration: f => f.text, schema: f => 'model ' + f.text };
+const FX_CLASS = { db: 'db', publish: 'async', trigger: 'async', http: 'http', route: 'route', migration: 'migration', schema: 'migration' };
+function effectOf(r, effects) {
+  const f = r.n && effects?.[r.n];
+  if (f && r.t !== '-') return { cls: FX_CLASS[f.kind] ?? 'logic', tag: (FX_LABEL[f.kind] ?? (x => x.text))(f) };
+  if (/^\s*throw\b|\bthrow new\b|\breturn\s+(null|undefined|false)\b/.test(r.s)) return { cls: 'guard', tag: /throw/.test(r.s) ? 'fails' : 'stops' };
+  return null;
+}
+// each ⋯ in the coloured html gets the text it replaced as a tooltip
+const markCuts = (html, cut) => { let k = 0; return cut.length ? html.replace(/⋯/g, () => `<span class="cut" title="${esc(cut[k++] ?? '')}">⋯</span>`) : html; };
+// apply server "shortenings" to rows: one-line spans become ⋯, long literals fold their lines into one
+function shorten(rows, shorts) {
+  if (!S.short || !shorts?.length) return rows.map(r => ({ ...r, cut: [] }));
+  const out = rows.map(r => ({ ...r, cut: [] }));
+  const byN = new Map(out.map((r, i) => r.t !== '-' && r.n ? [r.n, i] : null).filter(Boolean));
+  for (const sh of [...shorts].reverse()) { // right to left so columns stay valid
+    const i = byN.get(sh.line), j = byN.get(sh.endLine);
+    if (i == null || j == null || out.slice(i, j + 1).some(r => r.t === '-' || r.hide)) continue;
+    const a = out[i], b = out[j];
+    const orig = sh.line === sh.endLine ? a.s.slice(sh.col, sh.endCol) : [a.s.slice(sh.col), ...out.slice(i + 1, j).map(r => r.s), b.s.slice(0, sh.endCol)].join('\n');
+    a.s = a.s.slice(0, sh.col) + sh.text + b.s.slice(sh.endCol);
+    a.cut.unshift(orig);
+    if (j > i) { a.cut.push(...b.cut); for (let k = i + 1; k <= j; k++) out[k].hide = true; }
+  }
+  return out.filter(r => !r.hide);
+}
+async function codeHtml(rows, lang, effects, shorts) {
   if (!rows.length) return '';
+  rows = shorten(rows, shorts);
   let lines;
   try {
     const m = await monacoReady;
     lines = (await m.editor.colorize(rows.map(r => r.s).join('\n'), lang, { tabSize: 2 })).split(/<br\s*\/?>/);
   } catch { lines = rows.map(r => esc(r.s)); }
-  return `<div class="code">${rows.map((r, i) => `<div class="ln t${r.t === ' ' ? 's' : r.t === '+' ? 'a' : 'd'}"><span class="no">${r.o ?? ''}</span><span class="no">${r.n ?? ''}</span><span class="mk">${r.t === ' ' ? '' : r.t}</span><span class="src">${lines[i] ?? ''}</span></div>`).join('')}</div>`;
+  // all-new code: green everywhere is noise, so only the gutter stays green and colour is left for meaning
+  const allNew = rows.every(r => r.t === '+');
+  return `<div class="code${allNew ? ' allnew' : ''}">${rows.map((r, i) => {
+    const fx = effectOf(r, effects);
+    return `<div class="ln t${r.t === ' ' ? 's' : r.t === '+' ? 'a' : 'd'}${fx ? ' fxl fx-' + fx.cls : ''}"><span class="no">${r.o ?? ''}</span><span class="no">${r.n ?? ''}</span><span class="mk">${r.t === ' ' ? '' : r.t}</span><span class="src">${markCuts(lines[i] ?? '', r.cut)}</span>${fx ? `<span class="fxtag">${esc(fx.tag)}</span>` : ''}</div>`;
+  }).join('')}</div>`;
 }
 const foldHtml = (key, sig, what, n, changed) => `<div class="fold ${changed ? 'changed' : ''}" data-open="${esc(key)}" title="click to show the code">
   <span class="arrow">▸</span><code>${esc(sig)}</code><span class="what">${esc(what ?? '')}</span><span class="lines">${n} line${n === 1 ? '' : 's'}${changed ? ' · changed' : ''}</span></div>`;
@@ -319,7 +386,7 @@ async function renderFlow(fid) {
     <div class="flowhead"><span class="kind k-${f.kind}">${KIND[f.kind]}</span><h1>${esc(f.title)}</h1><span class="st st-${f.status}">${f.status}</span></div>
     ${f.ai ? `<div class="sum">${esc(f.ai)}</div>` : ''}
     <div class="fx">${uniqFacts(f.facts.filter(x => x.kind !== 'route' && x.kind !== 'trigger')).map(chip).join('')}</div>
-    <div class="split"><div class="diagram" id="fd"></div><div id="units">${f.units.map(id => unitShell(id)).join('')}</div></div>`;
+    <div class="split"><div class="diagram" id="fd"></div><div id="units">${LEGEND}${f.units.map(id => unitShell(id)).join('')}</div></div>`;
   const g = graph('TD');
   for (const ef of f.facts.filter(x => (x.kind === 'route' || x.kind === 'trigger') && x.unit === f.entry)) {
     const [shape, cls] = factNode(ef);
@@ -328,7 +395,7 @@ async function renderFlow(fid) {
   }
   for (const id of f.units) {
     const u = U(id);
-    g.node('U' + id, `["${L(u.name)}<br/><span style='font-size:11px;opacity:.75'>${L(short(u.ai || u.summary, 60))}</span>"]`, u.change === 'added' ? 'add' : u.change ? 'chg' : 'same', () => jumpUnit(id));
+    g.node('U' + id, `["${L(u.name)}<br/><span style='font-size:11px;opacity:.75'>${L(short(say(u), 60))}</span>"]`, u.change === 'added' ? 'add' : u.change ? 'chg' : 'same', () => jumpUnit(id));
   }
   for (const ef of f.facts.filter(x => (x.kind === 'route' || x.kind === 'trigger') && x.unit === f.entry)) g.edge(g.id('E' + ef.target), g.id('U' + f.entry), '', ef.kind === 'trigger');
   for (const [a, b] of f.edges) g.edge(g.id('U' + a), g.id('U' + b), 'calls');
@@ -347,7 +414,7 @@ function unitShell(id) {
   return `<div class="unit" data-unit="${esc(id)}">
     <div class="uh"><b>${esc(u.name)}</b><a class="loc" data-file="${esc(u.file)}" data-line="${u.start}">${esc(u.file)}:${u.start}</a>
       <span class="st st-${u.change ?? 'unchanged'}">${u.change ?? 'unchanged'}</span>${uniqFacts(u.facts).map(chip).join('')}</div>
-    <div class="usum">${u.ai ? '<span class="ai" title="written by Claude">✦</span>' : ''}${esc(u.ai || u.summary)}</div>
+    <div class="usum">${sayMark(u)}${esc(say(u))}</div>
     <div class="ub"></div></div>`;
 }
 const jumpUnit = id => {
@@ -368,7 +435,7 @@ async function fillUnit(id) {
   const key = 'unit:' + id;
   const open = u.core ? !S.open.has('closed:' + id) : S.open.has(key);
   el.innerHTML = open
-    ? `${u.core ? '' : `<div class="collapse" data-open="${esc(key)}">▾ hide code</div>`}${await codeHtml(rows, fd.lang)}`
+    ? `${u.core ? '' : `<div class="collapse" data-open="${esc(key)}">▾ hide code</div>`}${await codeHtml(rows, fd.lang, fd.effects, fd.shorts)}`
     : foldHtml(u.core ? 'closed:' + id : key, u.sig || u.name, u.core ? '(hidden)' : 'show code', rows.length, !!u.change);
 }
 
@@ -376,12 +443,14 @@ async function fillUnit(id) {
 async function renderFiles(path) {
   const r = S.review;
   const files = r.files;
-  if (!path && files.length) path = (files.find(f => f.kind === 'logic') ?? files[0]).path;
-  const ORDER = ['logic', 'migrations', 'schema', 'wiring', 'types', 'tests', 'config', 'docs', 'other', 'noise'];
+  if (!path && files.length) path = (r.tasks[0]?.files[0] ?? files[0].path);
   const q = S.filter.toLowerCase();
-  const list = ORDER.map(k => {
-    const fs = files.filter(f => f.kind === k && f.path.toLowerCase().includes(q));
-    return fs.length ? `<div class="g">${k} (${fs.length})</div>` + fs.map(f => `<div class="fi ${f.path === path ? 'on' : ''}" data-file="${esc(f.path)}" title="${esc(f.path)}">
+  const seen = new Set();
+  const groups = r.tasks.map(t => [t.title, t.files.filter(p => !seen.has(p) && seen.add(p))]);
+  groups.push(['Generated / lock files', files.map(f => f.path).filter(p => !seen.has(p))]);
+  const list = groups.map(([title, ps]) => {
+    const fs = ps.map(p => files.find(f => f.path === p)).filter(f => f && f.path.toLowerCase().includes(q));
+    return fs.length ? `<div class="g">${esc(title)} (${fs.length})</div>` + fs.map(f => `<div class="fi ${f.path === path ? 'on' : ''}" data-file="${esc(f.path)}" title="${esc(f.path)}">
       <span class="s-${f.status}">${f.status}</span><span class="nm">${esc(f.path)}</span><span class="muted">+${f.add} −${f.del}</span></div>`).join('') : '';
   }).join('');
   const meta = files.find(f => f.path === path);
@@ -405,8 +474,8 @@ async function renderFiles(path) {
     const key = `blk:${path}:${b.unit ?? i}`;
     const rows = fd.rows.slice(b.from, b.to + 1);
     const open = b.code ? !S.open.has('closed:' + key) : S.open.has(key);
-    if (open) return `${b.code ? '' : `<div class="collapse" data-open="${esc(key)}">▾ fold</div>`}${await codeHtml(rows, fd.lang)}`;
-    return foldHtml(b.code ? 'closed:' + key : key, u ? (u.sig || u.name) : b.label, u ? (u.ai || u.summary) : '', rows.length, b.changed);
+    if (open) return `${b.code ? '' : `<div class="collapse" data-open="${esc(key)}">▾ fold</div>`}${await codeHtml(rows, fd.lang, fd.effects, fd.shorts)}`;
+    return foldHtml(b.code ? 'closed:' + key : key, u ? (u.sig || u.name) : b.label, u ? say(u) : '', rows.length, b.changed);
   }));
   body.innerHTML = `<div class="box">${parts.join('')}</div>`;
   const line = +new URLSearchParams(location.hash.split('?')[1] ?? '').get('line');
@@ -425,9 +494,10 @@ async function showMonaco(body, fd) {
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-wt],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
+  const t = e.target.closest('[data-wt],[data-task],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
   if (!t) return;
   if (t.dataset.wt) { S.wt = t.dataset.wt; store.set('wt', S.wt); S.review = null; S.sig = null; S.lastSigChange = 0; renderSide(); go('#/'); return loadReview(); }
+  if (t.dataset.task) return goTask(t.dataset.task);
   if (t.dataset.flow) return goFlow(t.dataset.flow);
   if (t.dataset.file) return goFile(t.dataset.file, t.dataset.line);
   if (t.dataset.mode) { S.fileMode = t.dataset.mode; return route(true); }
@@ -443,6 +513,7 @@ document.addEventListener('click', async e => {
   }
 });
 document.addEventListener('change', e => {
+  if (e.target.id === 'short') { S.short = e.target.checked; store.set('short', S.short); return route(true); }
   if (e.target.id === 'auto') { S.auto = e.target.checked; store.set('auto', S.auto); maybeAutoSummarize(); }
   if (e.target.id === 'base') { S.base = e.target.value.trim(); store.set('base:' + S.wt, S.base); S.review = null; S.sig = null; loadReview(); }
 });
