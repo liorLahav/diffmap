@@ -6,7 +6,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('dm:' + k, JSON.stringify(v)); } catch { /* private mode */ } },
 };
 const S = {
-  lint: new Map(), triage: {}, chat: null, pr: store.get('pr', null), prs: {}, minePRs: store.get('minePRs', true), meLogin: store.get('me', ''), wts: [], roots: [], wt: store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
+  lint: new Map(), triage: {}, chat: null, pr: store.get('pr', null), prs: {}, minePRs: store.get('minePRs', true), side: store.get('side', 'local'), meLogin: store.get('me', ''), wts: [], roots: [], wt: store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
   left: store.get('left', 'map'), sig: null, cv: -1, lastSigChange: 0, auto: store.get('auto', true), short: store.get('short', true), autoFired: null, fileMode: 'skim', filter: '',
 };
 const U = id => S.review?.units[id];
@@ -153,19 +153,22 @@ function renderSide() {
     S.prs[w.repo] = { loading: true };
     api('/api/prs', { wt: w.path }).then(r => { S.prs[w.repo] = r; if (r.me && !S.meLogin) { S.meLogin = r.me; store.set('me', r.me); } if (r.prs?.length || r.error) renderSide(); }).catch(() => { S.prs[w.repo] = { prs: [] }; });
   }
-  const group = (list, prs) => {
-    const by = {};
-    list.forEach(w => (by[w.repo] ??= []).push(w));
-    return Object.entries(by).map(([repo, ws]) => `<div class="repo">${esc(repo)}</div>${ws.map(item).join('')}${prs ? prItems(repo, ws[0].path) : ''}`).join('');
-  };
-  // a repo with open PRs stays visible even when its worktrees are clean
-  const active = S.wts.filter(w => w.changes || w.ahead || w.path === S.wt || S.prs[w.repo]?.prs?.some(x => !S.minePRs || x.author.toLowerCase() === S.meLogin.toLowerCase()));
+  const byRepo = list => { const by = {}; list.forEach(w => (by[w.repo] ??= []).push(w)); return Object.entries(by); };
+  const group = list => byRepo(list).map(([repo, ws]) => `<div class="repo">${esc(repo)}</div>${ws.map(item).join('')}`).join('');
+  // two parts: work on this machine (worktrees), then GitHub (open PRs), each grouped by repo
+  const active = S.wts.filter(w => w.changes || w.ahead || w.path === S.wt);
   const clean = S.wts.filter(w => !active.includes(w));
   loadTriage(active.filter(w => w.changes || w.ahead));
   const anyPR = Object.values(S.prs).some(p => p.prs?.length);
   const err = Object.values(S.prs).find(p => p.error)?.error;
-  $('#wts').innerHTML = (err ? `<div class="prerr" title="${esc(err)}">Some pull requests did not load (hover for why)</div>` : '') + (anyPR ? `<div class="prfilter"><span>Pull requests</span><button class="ghost ${S.minePRs ? 'on' : ''}" data-prmine="1" title="PRs opened by ${esc(S.meLogin || '?')}">Mine</button><button class="ghost ${S.minePRs ? '' : 'on'}" data-prmine="0">All</button>
-    ${S.minePRs ? `<input id="meLogin" value="${esc(S.meLogin)}" placeholder="your GitHub login" title="Your GitHub login. Change it if it is wrong.">` : ''}</div>` : '') + group(active, true) + (clean.length ? `<details class="clean"><summary>No changes (${clean.length})</summary>${group(clean)}</details>` : '');
+  const gh = byRepo(S.wts.filter((w, i, a) => S.prs[w.repo]?.prs?.length && a.findIndex(x => x.repo === w.repo) === i))
+    .map(([repo, ws]) => `<div class="repo">${esc(repo)}</div>${prItems(repo, ws[0].path)}`).join('');
+  const local = S.side !== 'gh';
+  $('#wts').innerHTML = `<div class="sidetabs"><a data-side="local" class="${local ? 'on' : ''}">Local <span class="muted">${active.length}</span></a><a data-side="gh" class="${local ? '' : 'on'}">GitHub <span class="muted">${gh.match(/data-pr="/g)?.length || ''}</span></a></div>`
+    + (local ? (group(active) || '<div class="prmore muted">No local changes</div>') + (clean.length ? `<details class="clean"><summary>No changes (${clean.length})</summary>${group(clean)}</details>` : '')
+    : (err ? `<div class="prerr" title="${esc(err)}">Some pull requests did not load (hover for why)</div>` : '')
+      + (anyPR ? `<div class="prfilter"><span>Pull requests</span><button class="ghost ${S.minePRs ? 'on' : ''}" data-prmine="1" title="PRs opened by ${esc(S.meLogin || '?')}">Mine</button><button class="ghost ${S.minePRs ? '' : 'on'}" data-prmine="0">All</button>
+    ${S.minePRs ? `<input id="meLogin" value="${esc(S.meLogin)}" placeholder="your GitHub login" title="Your GitHub login. Change it if it is wrong.">` : ''}</div>` + gh : '<div class="prmore muted">No open pull requests</div>'));
   $('#roots').innerHTML = S.roots.map(r => `<div><span>${esc(r)}</span><a data-rmroot="${esc(r)}" title="remove">✕</a></div>`).join('');
 }
 
@@ -927,7 +930,7 @@ document.addEventListener('click', async e => {
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-step],[data-left],[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-prmine],[data-pr],[data-ask-repo],[data-ask],[data-chatnew],[data-chatclose],[data-wt],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
+  const t = e.target.closest('[data-step],[data-left],[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-prmine],[data-side],[data-pr],[data-ask-repo],[data-ask],[data-chatnew],[data-chatclose],[data-wt],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
   if (!t) return;
   if (t.dataset.step) return selectStep(t.dataset.step);
   if (t.dataset.left) return showLeft(t.dataset.left);
@@ -939,6 +942,7 @@ document.addEventListener('click', async e => {
   if (t.dataset.ignorerule) return ignore(rkey(FIXES[+t.dataset.ignorerule]));
   if (t.hasAttribute('data-unignore')) { store.set('ign:' + S.wt, []); return route(true); }
   if (t.hasAttribute('data-rulescheck')) return runRulesCheck();
+  if (t.dataset.side) { S.side = t.dataset.side; store.set('side', S.side); return renderSide(); }
   if (t.dataset.prmine) { S.minePRs = t.dataset.prmine === '1'; store.set('minePRs', S.minePRs); return renderSide(); }
   if (t.dataset.pr) return openPR(t.dataset.prwt, +t.dataset.pr, t);
   if (t.dataset.wt) { S.pr = null; store.set('pr', null); S.wt = t.dataset.wt; store.set('wt', S.wt); S.review = null; S.sig = null; S.lastSigChange = 0; renderSide(); go('#/'); return loadReview(); }

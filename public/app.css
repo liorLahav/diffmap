@@ -507,3 +507,7 @@ body.ctrl .code :is(.fxtag, .linttag) { display: none; }
 .chkh .sev { font-size: 13px; padding: 1px 8px; margin-right: 8px; font-weight: 600; }
 .chkh .sev.high { color: #ffd7d5; background: #5a1e1a; }
 .chkh .sev.medium { color: #f5e6c8; background: #4a3a1a; }
+/* sidebar: Local | GitHub tabs */
+.sidetabs { display: flex; gap: 4px; padding: 8px 10px 4px; border-bottom: 1px solid var(--line); }
+.sidetabs a { flex: 1; text-align: center; padding: 5px 0; border-radius: 6px; cursor: pointer; color: var(--muted); font-weight: 600; }
+.sidetabs a.on { background: var(--panel); color: var(--bright); }
