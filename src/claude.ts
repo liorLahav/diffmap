@@ -11,7 +11,7 @@ export interface Diagram { kind: string; summary: string; before: string; nodes:
 interface Cache { diagrams?: Record<string, Diagram>; units: Record<string, string>; flows: Record<string, string>; risks: Record<string, string>; headlines: Record<string, string>; lines?: Record<string, string>; rules?: Record<string, RuleHit[]> }
 export interface RuleHit { path: string; line: number; rule: string; message: string; severity?: 'high' | 'medium' | 'low'; old?: boolean }
 const SEV = ['high', 'medium', 'low'];
-export const CHECK_V = '6'; // the check prompt's version: part of the cache key
+export const CHECK_V = '8'; // the check prompt's version: part of the cache key
 /** one finding per line (the worst one), most severe first */
 export function mergeHits(hits: RuleHit[]): RuleHit[] {
   const at = new Map<string, RuleHit>();
@@ -212,11 +212,14 @@ export const RISKS = `- An action that changes data and never checks that the ca
 - A fallback that quietly picks a default or the first user / row (list()[0], users[0]) when the real one is missing.
 - A bound or condition that disagrees with its own error message, name or comment (says 1-5, checks < 0).
 - A state change that does not check the current state first (cancel or edit something already done or closed).
-- A test removed, or changed so that it accepts a known bug.`;
+- A test removed, or changed so that it accepts a known bug.
+- A change described as a refactor, cleanup or "no behaviour change" that does change behaviour (compare the removed lines with the added ones: a call that used to succeed now returns early, or used to fail and now works).
+- A failure that looks like success: a refused or impossible action returns the unchanged row, true or an empty result instead of an error or null.
+- A guard added to one entry point but not to its siblings that do the same kind of thing (blocked in take but not in create).`;
 /** Does the change follow the repo's own written rules (CLAUDE.md / AGENTS.md), and does it avoid the common risks above? One Claude call per change, cached. */
 const ruleJobs = new Map<string, { state: 'running' | 'error'; error?: string }>();
 export const rulesJob = (key: string) => cache.rules?.[key] ? { state: 'done' as const } : ruleJobs.get(key) ?? { state: 'idle' as const };
-export function checkRules(key: string, rulesFile: string, rules: string, code: string) {
+export function checkRules(key: string, rulesFile: string, rules: string, code: string, cwd?: string) {
   if (!enabled || ruleJobs.get(key)?.state === 'running' || cache.rules?.[key]) return;
   ruleJobs.set(key, { state: 'running' });
   const prompt = `${rules ? `These are the rules for code in this repository (from ${rulesFile}). Project rules come from the repository; "your rules" are the developer's own.
@@ -233,7 +236,7 @@ Work through it function by function. For each added or changed function ask: wh
 Then for each added or changed test: does it assert behaviour that you found to be a bug? Was a test removed?
 Report every place where the change breaks one of the rules or is wrong in one of these ways. Point at the ADDED line (for a removed test: the first removed line).
 One finding per problem: when several rules or risks point at the same problem, report it once and name them together.
-Only rules that apply to code (skip workflow rules like "commit often"). Do not report style a linter would catch unless a rule names it. Do not invent rules. Report only what you can see in the change, not guesses about code you cannot see. Never report a name, member or type as missing or wrong: the type checker already checks those, and you do not see every file.
+Only rules that apply to code (skip workflow rules like "commit often"). Do not report style a linter would catch unless a rule names it. Do not invent rules. ${cwd ? "You are in the repository with the change applied and may Read and Grep its files: look up the siblings of a changed function, its callers and what it calls before you judge it. Report only what you have seen, in the change or in a file you read." : "Report only what you can see in the change, not guesses about code you cannot see."} Never report a name, member or type as missing or wrong: the type checker already checks those, and you do not see every file.
 severity: "high" = security, money, data loss or wrong data saved; "medium" = wrong behaviour, a crash, a broken build or test; "low" = breaks a written rule or style with no effect on behaviour.
 new: false when this change only repeats a problem the code already had (the same pattern is in the removed or unchanged lines, or the agent's notes say the whole code base works this way), or when it makes an old problem smaller. true when this change brings the problem in, and also when the agent says it fixed or removed the problem but it is still there.
 ${STE}
@@ -245,8 +248,9 @@ ${code}`;
     return (Array.isArray(arr) ? arr : []).filter(h => h && typeof h.path === 'string').map(h => ({ path: h.path, line: Number(h.line) || 0, severity: SEV.includes(h.severity) ? h.severity : 'medium', ...(h.new === false ? { old: true } : {}),
       rule: (h.from === 'yours' ? 'yours: ' : h.from === 'risk' ? 'risk: ' : '') + String(h.rule ?? ''), message: String(h.message ?? '') }));
   };
-  // ponytail: two independent reads, merged: one read alone missed a real auth hole about one time in two. Upgrade: give it Read/Grep in the worktree
-  Promise.allSettled([ask(prompt), ask(prompt)]).then(rs => {
+  // ponytail: two independent reads, merged: one read alone missed a real auth hole about one time in two. local worktrees also get Read/Grep (siblings, callers)
+  const read = () => ask(prompt, cwd ? { cwd, args: ['--allowedTools', 'Read', 'Grep', 'Glob', '--disallowedTools', 'Edit', 'Write', 'Bash', 'NotebookEdit'] } : {});
+  Promise.allSettled([read(), read()]).then(rs => {
     const ok = rs.flatMap(r => r.status === 'fulfilled' ? [r.value] : []);
     if (!ok.length) throw (rs[0] as PromiseRejectedResult).reason;
     (cache.rules ??= {})[key] = mergeHits(ok.flatMap(t => { try { return parse(t); } catch { return []; } }));

@@ -175,7 +175,9 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
   const { notes, mtime: notesAt, error: notesError } = prN ? { notes: undefined, mtime: 0, error: undefined } : readNotes(wt);
   // what the agent says it did, so Claude can check the code against it
   const said = [notes?.goal, ...(notes?.tasks ?? []).flatMap(t => [t.title, ...(t.risks ?? []).map(x => 'risk: ' + x)]),
-    ...(notes?.decisions ?? []).map(d => `decided: ${d.chose}${d.instead ? ' instead of ' + d.instead : ''}${d.why ? ' (' + d.why + ')' : ''}`), ...(notes?.questions ?? []).map(x => 'open question: ' + x)].filter(Boolean).join('\n');
+    ...(notes?.decisions ?? []).map(d => `decided: ${d.chose}${d.instead ? ' instead of ' + d.instead : ''}${d.why ? ' (' + d.why + ')' : ''}`), ...(notes?.questions ?? []).map(x => 'open question: ' + x),
+    // commit messages too: "Refactor: …" is a claim the code can break
+    ...(prN ? [] : (await tryGit(wt, ['log', '--format=commit: %s', `${base.from}..${base.to ?? 'HEAD'}`])).split('\n').slice(0, 20))].filter(Boolean).join('\n');
   const rulesCode = code && (said ? `The agent says it did this:\n${said}\n\n` : '') + code;
   // checked even with no rules file: the common risks (RISKS) apply to every change. CHECK_V: bump when the prompt changes
   const rulesKey = rulesCode ? sha1(CHECK_V + (rules?.text ?? '') + RISKS + rulesCode) : undefined;
@@ -310,7 +312,7 @@ createServer(async (req, res) => {
       if (st?.sig !== sig) stillSince.set(wt, { sig, at: Date.now() });
       else if (Date.now() - st.at > 60_000 && !warming.has(wt) && reviews.get(wt + '|')?.sig !== sig) {
         warming.add(wt);
-        buildReview(wt, '').then(r => { if (r.rulesKey) checkRules(r.rulesKey, r.rulesFile ?? '', r.rulesText ?? '', r.rulesCode ?? ''); }).catch(() => {}).finally(() => warming.delete(wt));
+        buildReview(wt, '').then(r => { if (r.rulesKey) checkRules(r.rulesKey, r.rulesFile ?? '', r.rulesText ?? '', r.rulesCode ?? '', r.local ? wt : undefined); }).catch(() => {}).finally(() => warming.delete(wt));
       }
       const prev = reviews.get(wt + '|'), rules = prev?.rulesKey ? cache.rules?.[prev.rulesKey] : undefined;
       return send(res, 200, {
@@ -374,12 +376,12 @@ Question: ${message}`;
     }
     if (url.pathname === '/api/rules-check' && req.method === 'POST') {
       if (!r.rulesKey) return send(res, 400, { error: 'No code changed' });
-      checkRules(r.rulesKey, r.rulesFile ?? '', r.rulesText ?? '', r.rulesCode!);
+      checkRules(r.rulesKey, r.rulesFile ?? '', r.rulesText ?? '', r.rulesCode!, r.local ? wt : undefined);
       return send(res, 200, rulesJob(r.rulesKey));
     }
     if (url.pathname === '/api/summarize' && req.method === 'POST') {
       summarize(key, r.claudeReq); if (r.diagramKey) drawDiagram(r.diagramKey, r.diagramCode);
-      if (r.rulesKey) checkRules(r.rulesKey, r.rulesFile ?? '', r.rulesText ?? '', r.rulesCode ?? ''); // rules + common risks: no click needed
+      if (r.rulesKey) checkRules(r.rulesKey, r.rulesFile ?? '', r.rulesText ?? '', r.rulesCode ?? '', r.local ? wt : undefined); // rules + common risks: no click needed
       return send(res, 200, jobOf(key));
     }
     send(res, 404, { error: 'not found' });
