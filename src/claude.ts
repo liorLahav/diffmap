@@ -4,9 +4,10 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
+import { createHash } from 'node:crypto';
 
 const CACHE_FILE = fileURLToPath(new URL('../.cache/summaries-ste.json', import.meta.url));
-interface Cache { units: Record<string, string>; flows: Record<string, string>; risks: Record<string, string>; headlines: Record<string, string> }
+interface Cache { units: Record<string, string>; flows: Record<string, string>; risks: Record<string, string>; headlines: Record<string, string>; lines?: Record<string, string> }
 export const cache: Cache = (() => {
   try { return JSON.parse(readFileSync(CACHE_FILE, 'utf8')); } catch { return { units: {}, flows: {}, risks: {}, headlines: {} }; }
 })();
@@ -19,10 +20,13 @@ export interface Job { state: 'idle' | 'running' | 'error'; error?: string; vers
 const jobs = new Map<string, Job>();
 export const jobOf = (key: string): Job => jobs.get(key) ?? { state: enabled ? 'idle' : 'error', error: enabled ? undefined : 'disabled (DIFFMAP_CLAUDE=0)', version: 0 };
 
-function ask(prompt: string): Promise<string> {
+function ask(prompt: string, o: { cwd?: string; model?: string; args?: string[] } = {}): Promise<string> {
+  return askFull(prompt, o).then(r => r.result);
+}
+function askFull(prompt: string, o: { cwd?: string; model?: string; args?: string[] } = {}): Promise<{ result: string; session?: string }> {
   return new Promise((res, rej) => {
-    // cwd=tmp so the repo's CLAUDE.md/hooks don't load; prompt via stdin (no arg-length limits)
-    const p = spawn('claude', ['-p', '--output-format', 'json', '--model', MODEL], { cwd: tmpdir(), shell: process.platform === 'win32', windowsHide: true });
+    // default cwd=tmp so the repo's CLAUDE.md/hooks don't load; prompt via stdin (no arg-length limits)
+    const p = spawn('claude', ['-p', '--output-format', 'json', '--model', o.model ?? MODEL, ...(o.args ?? [])], { cwd: o.cwd ?? tmpdir(), shell: process.platform === 'win32', windowsHide: true });
     let out = '', err = '';
     p.stdout.on('data', d => (out += d));
     p.stderr.on('data', d => (err += d));
@@ -30,10 +34,10 @@ function ask(prompt: string): Promise<string> {
     p.on('error', rej);
     p.on('close', code => {
       clearTimeout(timer);
-      let j: { is_error?: boolean; result?: string } | undefined;
+      let j: { is_error?: boolean; result?: string; session_id?: string } | undefined;
       try { j = JSON.parse(out); } catch { /* not json */ }
       if (code || j?.is_error) return rej(new Error(String(j?.result ?? (err || out).slice(0, 400) ?? `claude exited ${code}`)));
-      res(j?.result ?? out);
+      res({ result: j?.result ?? out, session: j?.session_id });
     });
     p.stdin.end(prompt);
   });
@@ -87,4 +91,45 @@ export function summarize(jobKey: string, req: Request) {
     save();
     jobs.set(jobKey, { state: 'idle', version: job.version + 1 });
   }).catch(e => jobs.set(jobKey, { state: 'error', error: String(e.message ?? e), version: job.version + 1 }));
+}
+
+const STE = `Write in ASD-STE100 Simplified Technical English: max 20 words per sentence, one idea per sentence, active voice, present tense, simple common words, no filler.`;
+const sha = (x: string) => createHash('sha1').update(x).digest('hex');
+const trivial = (s: string) => /^\s*[{}()[\];,]*\s*$/.test(s);
+
+/** One English sentence per changed (+/-) line. Returns text by row index; trivial lines are skipped. */
+export async function explainLines(path: string, rows: { t: string; s: string }[]): Promise<Record<number, string>> {
+  cache.lines ??= {};
+  const key = (i: number) => sha(path + '\n' + rows[i].t + rows[i].s.trim());
+  const want = rows.map((r, i) => i).filter(i => rows[i].t !== ' ' && !trivial(rows[i].s));
+  const missing = want.filter(i => !cache.lines![key(i)]);
+  if (missing.length) {
+    const code = rows.map((r, i) => `${String(i).padStart(3)} ${r.t === ' ' ? ' ' : r.t} ${r.s}`).join('\n');
+    const prompt = `Explain each listed line of this code change to a developer who does not know this code.
+"+" lines were added, "-" lines were removed. For a removed line, say what it did before.
+Say what the line does and why it matters here, not the syntax. Max 15 words each.
+${STE}
+Return ONLY JSON: {"<line number>": "sentence", ...} for lines ${missing.join(', ')}.
+
+File: ${path}
+${code}`;
+    const text = await ask(prompt, { model: process.env.DIFFMAP_LINE_MODEL ?? 'haiku' });
+    const json = JSON.parse(/\{[\s\S]*\}/.exec(text)?.[0] ?? '{}');
+    for (const i of missing) if (typeof json[i] === 'string') cache.lines![key(i)] = json[i];
+    save();
+  }
+  return Object.fromEntries(want.filter(i => cache.lines![key(i)]).map(i => [i, cache.lines![key(i)]]));
+}
+
+/** Chat about code. Runs Claude Code in the worktree, read-only, and keeps the conversation with --resume. */
+export async function chat(cwd: string, message: string, session?: string): Promise<{ answer: string; session?: string }> {
+  const r = await askFull(session ? message : `You help a developer understand code in this repository. They did not write it.
+Answer the question. Read files in the repo when you need to. Do not change any file.
+Point to code as path:line. Keep answers short. ${STE}
+
+${message}`, {
+    cwd,
+    args: ['--allowedTools', 'Read', 'Grep', 'Glob', '--disallowedTools', 'Edit', 'Write', 'Bash', 'NotebookEdit', ...(session ? ['--resume', session] : [])],
+  });
+  return { answer: r.result, session: r.session ?? session };
 }

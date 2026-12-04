@@ -6,7 +6,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('dm:' + k, JSON.stringify(v)); } catch { /* private mode */ } },
 };
 const S = {
-  wts: [], roots: [], wt: store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
+  en: new Map(), chat: null, wts: [], roots: [], wt: store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
   sig: null, cv: -1, lastSigChange: 0, auto: store.get('auto', true), short: store.get('short', true), autoFired: null, fileMode: 'skim', filter: '',
 };
 const U = id => S.review?.units[id];
@@ -60,7 +60,7 @@ async function loadReview() {
   renderTop();
   try {
     const r = await api('/api/review', P());
-    if (S.review?.sig !== r.sig) { S.files.clear(); if (S.sig) S.lastSigChange = Date.now(); }
+    if (S.review?.sig !== r.sig) { S.files.clear(); S.en.clear(); if (S.sig) S.lastSigChange = Date.now(); }
     S.review = r; S.sig = r.sig; S.cv = r.claude.version;
   } catch (e) {
     S.review = null;
@@ -74,7 +74,7 @@ async function loadReview() {
 }
 
 async function fileData(path) {
-  if (!S.files.has(path)) S.files.set(path, api('/api/file', { ...P(), path }));
+  if (!S.files.has(path)) S.files.set(path, api('/api/file', { ...P(), path }).then(fd => { fd.rows?.forEach((r, i) => (r.i = i)); return fd; }));
   return S.files.get(path);
 }
 
@@ -135,6 +135,7 @@ function renderTop() {
     ${c?.enabled ? `<button class="ghost" id="sumBtn" ${c.state === 'running' ? 'disabled' : ''}>Summarize with Claude</button>
       <label title="Run Claude Code automatically once the diff has been quiet for 15s"><input type="checkbox" id="auto" ${S.auto ? 'checked' : ''}> auto</label>` : ''}
     <label title="Hide types, decorators and long literals in code (hover ⋯ to see them)"><input type="checkbox" id="short" ${S.short ? 'checked' : ''}> shorten code</label>
+    <button class="ghost" data-ask-repo>Ask Claude</button>
     <span class="live" id="live" title="refreshes when files change">● live</span>`;
   const hash = location.hash || '#/';
   $('#tabs').innerHTML = [['#/', 'Overview', !hash.startsWith('#/files')], ['#/files/', 'Files', hash.startsWith('#/files')]]
@@ -351,6 +352,7 @@ function effectOf(r, effects) {
   if ((m = /\bthis\.(\w*(?:Service|Client|Gateway|Api|Provider|Manager|Handler|Facade|UseCase))\.(\w+)\s*\(/i.exec(r.s))) return { cls: 'svc', tag: `calls ${m[1]}.${m[2]}` };
   return null;
 }
+const enHtml = (path, r) => { const t = path && S.en.get(path + ':' + r.i); return t ? `<div class="en ${r.t === '-' ? 'en-del' : ''}"><span class="enmk">${r.t === '-' ? 'was' : '↳'}</span>${esc(t)}</div>` : ''; };
 // each ⋯ in the coloured html gets the text it replaced as a tooltip
 const markCuts = (html, cut) => { let k = 0; return cut.length ? html.replace(/⋯/g, () => `<span class="cut" title="${esc(cut[k++] ?? '')}">⋯</span>`) : html; };
 // apply server "shortenings" to rows: one-line spans become ⋯, long literals fold their lines into one
@@ -369,7 +371,7 @@ function shorten(rows, shorts) {
   }
   return out.filter(r => !r.hide);
 }
-async function codeHtml(rows, lang, effects, shorts) {
+async function codeHtml(rows, lang, effects, shorts, path) {
   if (!rows.length) return '';
   rows = shorten(rows, shorts);
   let lines;
@@ -379,9 +381,11 @@ async function codeHtml(rows, lang, effects, shorts) {
   } catch { lines = rows.map(r => esc(r.s)); }
   // all-new code: green everywhere is noise, so only the gutter stays green and colour is left for meaning
   const allNew = rows.every(r => r.t === '+');
-  return `<div class="code${allNew ? ' allnew' : ''}">${rows.map((r, i) => {
+  const ch = rows.filter(r => r.t !== ' ' && r.i != null);
+  const bar = path ? `<div class="codebar">${ch.length ? `<button class="ghost" data-explain>${ch.some(r => S.en.has(path + ':' + r.i)) ? 'English shown' : 'Explain each line in English'}</button>` : ''}<button class="ghost" data-ask>Ask Claude about this</button></div>` : '';
+  return `<div class="code${allNew ? ' allnew' : ''}" data-path="${esc(path ?? '')}">${bar}${rows.map((r, i) => {
     const fx = effectOf(r, effects);
-    return `<div class="ln t${r.t === ' ' ? 's' : r.t === '+' ? 'a' : 'd'}${fx ? ' fxl fx-' + fx.cls : ''}"><span class="no">${r.o ?? ''}</span><span class="no">${r.n ?? ''}</span><span class="mk">${r.t === ' ' ? '' : r.t}</span><span class="src">${markCuts(lines[i] ?? '', r.cut)}</span>${fx ? `<span class="fxtag">${esc(fx.tag)}</span>` : ''}</div>`;
+    return `<div class="ln t${r.t === ' ' ? 's' : r.t === '+' ? 'a' : 'd'}${fx ? ' fxl fx-' + fx.cls : ''}"${r.i != null ? ` data-i="${r.i}"` : ''}><span class="no">${r.o ?? ''}</span><span class="no">${r.n ?? ''}</span><span class="mk">${r.t === ' ' ? '' : r.t}</span><span class="src">${markCuts(lines[i] ?? '', r.cut)}</span>${fx ? `<span class="fxtag">${esc(fx.tag)}</span>` : ''}</div>${enHtml(path, r)}`;
   }).join('')}</div>`;
 }
 const foldHtml = (key, sig, what, n, changed) => `<div class="fold ${changed ? 'changed' : ''}" data-open="${esc(key)}" title="click to show the code">
@@ -447,7 +451,7 @@ async function fillUnit(id) {
   const key = 'unit:' + id;
   const open = u.core ? !S.open.has('closed:' + id) : S.open.has(key);
   el.innerHTML = open
-    ? `${u.core ? '' : `<div class="collapse" data-open="${esc(key)}">▾ hide code</div>`}${await codeHtml(rows, fd.lang, fd.effects, fd.shorts)}`
+    ? `${u.core ? '' : `<div class="collapse" data-open="${esc(key)}">▾ hide code</div>`}${await codeHtml(rows, fd.lang, fd.effects, fd.shorts, fd.path)}`
     : foldHtml(u.core ? 'closed:' + id : key, u.sig || u.name, u.core ? '(hidden)' : 'show code', rows.length, !!u.change);
 }
 
@@ -486,7 +490,7 @@ async function renderFiles(path) {
     const key = `blk:${path}:${b.unit ?? i}`;
     const rows = fd.rows.slice(b.from, b.to + 1);
     const open = b.code ? !S.open.has('closed:' + key) : S.open.has(key);
-    if (open) return `${b.code ? '' : `<div class="collapse" data-open="${esc(key)}">▾ fold</div>`}${await codeHtml(rows, fd.lang, fd.effects, fd.shorts)}`;
+    if (open) return `${b.code ? '' : `<div class="collapse" data-open="${esc(key)}">▾ fold</div>`}${await codeHtml(rows, fd.lang, fd.effects, fd.shorts, fd.path)}`;
     return foldHtml(b.code ? 'closed:' + key : key, u ? (u.sig || u.name) : b.label, u ? say(u) : '', rows.length, b.changed);
   }));
   body.innerHTML = `<div class="box">${parts.join('')}</div>`;
@@ -610,21 +614,116 @@ async function renderTour(i) {
   if (st.kind === 'flow') await Promise.all(st.ids.filter(id => U(id).core && !st.seen.has(id)).map(fillUnit));
   if (st.kind === 'unit') {
     const u = U(st.id), fd = await fileData(u.file).catch(() => null), range = fd?.unitRows[st.id];
-    $('#tourcode').innerHTML = range ? LEGEND + await codeHtml(fd.rows.slice(range[0], range[1] + 1), fd.lang, fd.effects, fd.shorts) : '<div class="collapse">code not available</div>';
+    $('#tourcode').innerHTML = range ? LEGEND + await codeHtml(fd.rows.slice(range[0], range[1] + 1), fd.lang, fd.effects, fd.shorts, fd.path) : '<div class="collapse">code not available</div>';
   }
 }
 document.addEventListener('keydown', e => {
-  if (!location.hash.startsWith('#/tour/') || e.target.closest('input')) return;
+  if (!location.hash.startsWith('#/tour/') || e.target.closest('input,textarea')) return;
   const i = +location.hash.slice(7) || 0;
   if (e.key === 'ArrowRight') goTour(i + 1);
   if (e.key === 'ArrowLeft' && i > 0) goTour(i - 1);
 });
 
+// ---------- English for each changed line ----------
+async function explainBlock(code) {
+  const path = code.dataset.path, lns = [...code.querySelectorAll('.ln[data-i]')];
+  const is = lns.filter(l => !l.classList.contains('ts')).map(l => +l.dataset.i);
+  if (!is.length) return;
+  const btn = code.querySelector('[data-explain]');
+  if (btn) { btn.disabled = true; btn.textContent = 'Claude is explaining…'; }
+  try {
+    const { lines } = await api('/api/lines?' + new URLSearchParams(P()), {}, { method: 'POST', body: JSON.stringify({ path, from: Math.min(...is), to: Math.max(...is) }) });
+    for (const [i, t] of Object.entries(lines)) S.en.set(path + ':' + i, t);
+    const fd = await fileData(path);
+    for (const l of lns) {
+      const r = fd.rows[+l.dataset.i];
+      if (r && !(l.nextElementSibling?.classList.contains('en'))) l.insertAdjacentHTML('afterend', enHtml(path, r));
+    }
+    if (btn) btn.textContent = 'English shown';
+  } catch (e) { if (btn) { btn.disabled = false; btn.textContent = 'Failed: ' + e.message.slice(0, 80); } }
+}
+
+// ---------- chat with Claude about a piece of code ----------
+function chatPanel() {
+  let el = $('#chat');
+  if (!el) {
+    document.body.insertAdjacentHTML('beforeend', `<aside id="chat"><div class="chathead"><b>Ask Claude</b><span class="muted" id="chatctx"></span><span class="spacer"></span><button class="ghost" data-chatnew title="Start a new conversation">New</button><button class="ghost" data-chatclose aria-label="Close">✕</button></div>
+      <div id="chatlog" class="scroll"></div>
+      <form id="chatform"><textarea id="chatin" rows="3" placeholder="Ask about this code. Example: What happens if the gig is not open?"></textarea><button>Send</button></form></aside>`);
+    el = $('#chat');
+  }
+  el.classList.add('on');
+  return el;
+}
+function openChat(context) {
+  S.chat = { context, session: null, log: [] };
+  chatPanel();
+  $('#chatctx').textContent = context ? `${context.path}${context.line ? ':' + context.line : ''}` : 'whole repo';
+  renderChat();
+  $('#chatin').focus();
+}
+// small markdown: code blocks, inline code, path:line links, paragraphs
+function md(t) {
+  return esc(t).replace(/```\w*\n?([\s\S]*?)```/g, (_, c) => `<pre>${c}</pre>`)
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/\b([\w./-]+\.\w+):(\d+)\b/g, (m, p, l) => `<a data-file="${p}" data-line="${l}">${m}</a>`)
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .split(/\n{2,}/).map(x => x.startsWith('<pre>') ? x : `<p>${x.replace(/\n/g, '<br>')}</p>`).join('');
+}
+function renderChat() {
+  const c = S.chat;
+  $('#chatlog').innerHTML = (c.context?.code ? `<pre class="chatcode">${esc(c.context.code.slice(0, 1500))}${c.context.code.length > 1500 ? '\n…' : ''}</pre>` : '')
+    + (c.log.length ? '' : '<div class="muted chathint">Claude reads the repo to answer. It does not change files.</div>')
+    + c.log.map(m => `<div class="msg ${m.who}">${m.who === 'me' ? esc(m.text) : m.who === 'wait' ? '<span class="dots">Claude is reading the code</span>' : md(m.text)}</div>`).join('');
+  $('#chatlog').scrollTop = 1e9;
+}
+async function sendChat(text) {
+  const c = S.chat;
+  if (!c || !text.trim() || c.log.some(m => m.who === 'wait')) return;
+  c.log.push({ who: 'me', text }, { who: 'wait' });
+  renderChat();
+  try {
+    const r = await api('/api/chat?' + new URLSearchParams(P()), {}, { method: 'POST', body: JSON.stringify({ message: text, session: c.session, context: c.session ? undefined : c.context }) });
+    c.session = r.session;
+    c.log.splice(-1, 1, { who: 'ai', text: r.answer });
+  } catch (e) { c.log.splice(-1, 1, { who: 'err', text: 'Claude failed: ' + e.message }); }
+  if (S.chat === c) renderChat();
+}
+// context from a code block (or the selected part of it)
+async function codeContext(code, selected) {
+  const path = code.dataset.path, lns = [...code.querySelectorAll('.ln[data-i]')];
+  const fd = await fileData(path);
+  const unit = code.closest('[data-unit]')?.dataset.unit;
+  const first = fd.rows[+lns[0]?.dataset.i];
+  const text = selected || lns.map(l => fd.rows[+l.dataset.i]).map(r => (r.t === ' ' ? '  ' : r.t + ' ') + r.s).join('\n');
+  return { path, line: first?.n ?? first?.o, unit: unit && U(unit)?.name, code: text };
+}
+// select code -> a floating "Ask Claude" button
+document.addEventListener('selectionchange', () => {
+  clearTimeout(S.selT);
+  S.selT = setTimeout(() => {
+    const sel = getSelection(), code = sel.rangeCount && sel.anchorNode?.parentElement?.closest('.code');
+    let b = $('#askSel');
+    if (!code || sel.isCollapsed || sel.toString().trim().length < 2) { b?.remove(); return; }
+    const rect = sel.getRangeAt(0).getBoundingClientRect();
+    if (!b) { document.body.insertAdjacentHTML('beforeend', '<button id="askSel">Ask Claude about this</button>'); b = $('#askSel'); }
+    b.style.left = Math.min(rect.left, innerWidth - 200) + 'px';
+    b.style.top = rect.bottom + 6 + 'px';
+    b.onmousedown = async e => { e.preventDefault(); openChat(await codeContext(code, sel.toString())); b.remove(); };
+  }, 200);
+});
+
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-tour],[data-tourunit],[data-goto],[data-wt],[data-task],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
+  const t = e.target.closest('[data-ask-repo],[data-explain],[data-ask],[data-chatnew],[data-chatclose],.ln[data-i]:not(.ts),[data-tour],[data-tourunit],[data-goto],[data-wt],[data-task],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
   if (!t) return;
   if (t.dataset.wt) { S.wt = t.dataset.wt; store.set('wt', S.wt); S.review = null; S.sig = null; S.lastSigChange = 0; renderSide(); go('#/'); return loadReview(); }
+  if (t.hasAttribute('data-ask-repo')) return openChat(null);
+  if (t.hasAttribute('data-explain')) return explainBlock(t.closest('.code'));
+  if (t.hasAttribute('data-ask')) return openChat(await codeContext(t.closest('.code')));
+  if (t.hasAttribute('data-chatnew')) return openChat(S.chat?.context);
+  if (t.hasAttribute('data-chatclose')) return $('#chat').classList.remove('on');
+  if (t.classList.contains('ln')) { if (getSelection().isCollapsed && !S.en.has(t.closest('.code').dataset.path + ':' + t.dataset.i)) explainBlock(t.closest('.code')); return; }
   if (t.dataset.tour) return goTour(+t.dataset.tour);
   if (t.dataset.goto) return go(t.dataset.goto);
   if (t.dataset.tourunit) { const k = tourSteps().findIndex(x => x.id === t.dataset.tourunit); return k >= 0 ? goTour(k) : goFlow(S.review.flows.find(f => f.units.includes(t.dataset.tourunit))?.id); }
@@ -663,3 +762,12 @@ async function saveRoots(roots) {
 }
 
 loadWorktrees().then(loadReview);
+
+document.addEventListener('submit', e => {
+  if (e.target.id !== 'chatform') return;
+  e.preventDefault();
+  const i = $('#chatin'); sendChat(i.value); i.value = '';
+});
+document.addEventListener('keydown', e => {
+  if (e.target.id === 'chatin' && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#chatform').requestSubmit(); }
+});

@@ -10,7 +10,7 @@ import { scanWorktrees, resolveBase, signature, collectDiff, listSource, NOISE }
 import type { Worktree, DiffFile } from './git.ts';
 import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, isCode, isTest } from './analyze.ts';
 import type { FileInfo, Flow, Row, Block } from './analyze.ts';
-import { cache, summarize, jobOf, enabled as claudeEnabled } from './claude.ts';
+import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat } from './claude.ts';
 import { buildTasks } from './tasks.ts';
 import type { Notes } from './tasks.ts';
 
@@ -223,6 +223,31 @@ createServer(async (req, res) => {
     if (url.pathname === '/api/file') {
       const v = fileView(r, wt, q.get('path') ?? '');
       return v ? send(res, 200, v) : send(res, 404, { error: 'file not in this change' });
+    }
+    if (url.pathname === '/api/lines' && req.method === 'POST') {
+      // English for each changed line in rows [from, to] of a file
+      const { path, from, to } = JSON.parse(await readBody(req));
+      const v = fileView(r, wt, path);
+      if (!v) return send(res, 404, { error: 'file not in this change' });
+      const rows = v.rows.slice(from, to + 1);
+      const got = await explainLines(path, rows);
+      return send(res, 200, { lines: Object.fromEntries(Object.entries(got).map(([i, t]) => [from + Number(i), t])) });
+    }
+    if (url.pathname === '/api/chat' && req.method === 'POST') {
+      const { message, session, context } = JSON.parse(await readBody(req));
+      let msg = message;
+      if (!session && context) {
+        const goal = (r.model as { notes?: { goal?: string }; headline?: string }).notes?.goal ?? (r.model as { headline?: string }).headline;
+        msg = `${goal ? `The change being reviewed: ${goal}
+` : ''}The question is about ${context.path}${context.line ? ` near line ${context.line}` : ''}${context.unit ? ` (${context.unit})` : ''}:
+
+\`\`\`
+${String(context.code ?? '').slice(0, 12000)}
+\`\`\`
+
+Question: ${message}`;
+      }
+      return send(res, 200, await chat(wt, msg, session));
     }
     if (url.pathname === '/api/summarize' && req.method === 'POST') { summarize(key, r.claudeReq); return send(res, 200, jobOf(key)); }
     send(res, 404, { error: 'not found' });
