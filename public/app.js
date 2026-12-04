@@ -6,7 +6,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('dm:' + k, JSON.stringify(v)); } catch { /* private mode */ } },
 };
 const S = {
-  en: new Map(), chat: null, pr: store.get('pr', null), prs: {}, wts: [], roots: [], wt: store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
+  en: new Map(), chat: null, pr: store.get('pr', null), prs: {}, minePRs: store.get('minePRs', true), meLogin: store.get('me', ''), wts: [], roots: [], wt: store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
   sig: null, cv: -1, lastSigChange: 0, auto: store.get('auto', true), short: store.get('short', true), autoFired: null, fileMode: 'skim', filter: '',
 };
 const U = id => S.review?.units[id];
@@ -108,8 +108,12 @@ function prItems(repo, wt) {
   const p = S.prs[repo];
   if (!p) return '';
   if (p.error) return `<div class="prerr" title="${esc(p.error)}">PRs: ${esc(p.error.slice(0, 60))}</div>`;
-  return (p.prs ?? []).map(x => `<div class="wt pr ${S.pr?.wt === wt && S.pr.n === x.number && S.wt === wt ? 'on' : ''}" data-pr="${x.number}" data-prwt="${esc(wt)}" title="${esc(x.title)} — ${esc(x.author)}">
-    <span class="br"><span class="prn">#${x.number}</span>${x.draft ? '<span class="muted">draft</span> ' : ''}${esc(x.title)}</span><div class="p">${esc(x.author)} · ${esc(x.head)} → ${esc(x.base)}</div></div>`).join('');
+  const mine = (x) => S.meLogin && x.author.toLowerCase() === S.meLogin.toLowerCase();
+  const list = (p.prs ?? []).filter(x => !S.minePRs || mine(x));
+  const hidden = (p.prs ?? []).length - list.length;
+  return list.map(x => `<div class="wt pr ${S.pr?.wt === wt && S.pr.n === x.number && S.wt === wt ? 'on' : ''}" data-pr="${x.number}" data-prwt="${esc(wt)}" title="${esc(x.title)} — ${esc(x.author)}">
+    <span class="br"><span class="prn">#${x.number}</span>${x.draft ? '<span class="muted">draft</span> ' : ''}${esc(x.title)}</span><div class="p">${esc(x.author)} · ${esc(x.head)} → ${esc(x.base)}</div></div>`).join('')
+    + (hidden ? `<div class="prmore muted">${hidden} PR${hidden === 1 ? '' : 's'} by others hidden</div>` : '');
 }
 async function openPR(wt, n, el) {
   if (el) el.classList.add('loading');
@@ -124,7 +128,7 @@ function renderSide() {
       <span class="br">${esc(w.branch)}</span><div class="p">${esc(w.path)}</div></div>`;
   for (const w of S.wts) if (!S.prs[w.repo]) {
     S.prs[w.repo] = { loading: true };
-    api('/api/prs', { wt: w.path }).then(r => { S.prs[w.repo] = r; if (r.prs?.length || r.error) renderSide(); }).catch(() => { S.prs[w.repo] = { prs: [] }; });
+    api('/api/prs', { wt: w.path }).then(r => { S.prs[w.repo] = r; if (r.me && !S.meLogin) { S.meLogin = r.me; store.set('me', r.me); } if (r.prs?.length || r.error) renderSide(); }).catch(() => { S.prs[w.repo] = { prs: [] }; });
   }
   const group = (list, prs) => {
     const by = {};
@@ -132,9 +136,11 @@ function renderSide() {
     return Object.entries(by).map(([repo, ws]) => `<div class="repo">${esc(repo)}</div>${ws.map(item).join('')}${prs ? prItems(repo, ws[0].path) : ''}`).join('');
   };
   // a repo with open PRs stays visible even when its worktrees are clean
-  const active = S.wts.filter(w => w.changes || w.ahead || w.path === S.wt || S.prs[w.repo]?.prs?.length);
+  const active = S.wts.filter(w => w.changes || w.ahead || w.path === S.wt || S.prs[w.repo]?.prs?.some(x => !S.minePRs || x.author.toLowerCase() === S.meLogin.toLowerCase()));
   const clean = S.wts.filter(w => !active.includes(w));
-  $('#wts').innerHTML = group(active, true) + (clean.length ? `<details class="clean"><summary>No changes (${clean.length})</summary>${group(clean)}</details>` : '');
+  const anyPR = Object.values(S.prs).some(p => p.prs?.length);
+  $('#wts').innerHTML = (anyPR ? `<div class="prfilter"><span>Pull requests</span><button class="ghost ${S.minePRs ? 'on' : ''}" data-prmine="1" title="PRs opened by ${esc(S.meLogin || '?')}">Mine</button><button class="ghost ${S.minePRs ? '' : 'on'}" data-prmine="0">All</button>
+    ${S.minePRs ? `<input id="meLogin" value="${esc(S.meLogin)}" placeholder="your GitHub login" title="Your GitHub login. Change it if it is wrong.">` : ''}</div>` : '') + group(active, true) + (clean.length ? `<details class="clean"><summary>No changes (${clean.length})</summary>${group(clean)}</details>` : '');
   $('#roots').innerHTML = S.roots.map(r => `<div><span>${esc(r)}</span><a data-rmroot="${esc(r)}" title="remove">✕</a></div>`).join('');
 }
 
@@ -747,8 +753,9 @@ document.addEventListener('selectionchange', () => {
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-pr],[data-ask-repo],[data-explain],[data-ask],[data-chatnew],[data-chatclose],.ln[data-i]:not(.ts),[data-tour],[data-tourunit],[data-goto],[data-wt],[data-task],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
+  const t = e.target.closest('[data-prmine],[data-pr],[data-ask-repo],[data-explain],[data-ask],[data-chatnew],[data-chatclose],.ln[data-i]:not(.ts),[data-tour],[data-tourunit],[data-goto],[data-wt],[data-task],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
   if (!t) return;
+  if (t.dataset.prmine) { S.minePRs = t.dataset.prmine === '1'; store.set('minePRs', S.minePRs); return renderSide(); }
   if (t.dataset.pr) return openPR(t.dataset.prwt, +t.dataset.pr, t);
   if (t.dataset.wt) { S.pr = null; store.set('pr', null); S.wt = t.dataset.wt; store.set('wt', S.wt); S.review = null; S.sig = null; S.lastSigChange = 0; renderSide(); go('#/'); return loadReview(); }
   if (t.hasAttribute('data-ask-repo')) return openChat(null);
@@ -777,6 +784,7 @@ document.addEventListener('click', async e => {
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'short') { S.short = e.target.checked; store.set('short', S.short); return route(true); }
+  if (e.target.id === 'meLogin') { S.meLogin = e.target.value.trim(); store.set('me', S.meLogin); return renderSide(); }
   if (e.target.id === 'auto') { S.auto = e.target.checked; store.set('auto', S.auto); maybeAutoSummarize(); }
   if (e.target.id === 'base') { S.base = e.target.value.trim(); store.set('base:' + S.wt, S.base); S.review = null; S.sig = null; loadReview(); }
 });

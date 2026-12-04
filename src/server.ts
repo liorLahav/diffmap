@@ -12,7 +12,7 @@ import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKi
 import type { FileInfo, Flow, Row, Block } from './analyze.ts';
 import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat } from './claude.ts';
 import { buildTasks } from './tasks.ts';
-import { slugOf, listPRs, prInfo, fetchPR } from './github.ts';
+import { slugOf, listPRs, prInfo, fetchPR, me } from './github.ts';
 import type { Notes } from './tasks.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -222,7 +222,7 @@ createServer(async (req, res) => {
     if (url.pathname === '/api/prs') {
       const slug = await slugOf(wt);
       if (!slug) return send(res, 200, { prs: [] });
-      try { return send(res, 200, { slug, prs: await listPRs(slug) }); } catch (e) { return send(res, 200, { slug, prs: [], error: (e as Error).message }); }
+      try { return send(res, 200, { slug, me: await me(wt), prs: await listPRs(slug) }); } catch (e) { return send(res, 200, { slug, prs: [], error: (e as Error).message }); }
     }
     if (url.pathname === '/api/pr/open' && req.method === 'POST') {
       const slug = await slugOf(wt);

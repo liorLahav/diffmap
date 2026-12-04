@@ -58,3 +58,9 @@ export async function fetchPR(repoPath: string, slug: string, n: number) {
   await git(repoPath, ['fetch', '--no-tags', 'origin', `+pull/${n}/head:refs/diffmap/pr/${n}`, `+refs/heads/${pr.base}:refs/diffmap/pr/${n}-base`]);
   return pr;
 }
+
+let meP: Promise<string> | undefined;
+/** your GitHub login: from the API when gh is logged in, else your git user.name (often the same) */
+export function me(repoPath: string): Promise<string> {
+  return (meP ??= api('/user').then(u => u.login as string).catch(async () => (await tryGit(repoPath, ['config', 'user.name'])).trim()));
+}
