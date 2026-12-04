@@ -299,3 +299,19 @@ pre.err { color: var(--delm); white-space: pre-wrap; font-size: 11px; }
 .bigtag { font-size: 11px; padding: 0 6px; border-radius: 3px; color: #d7ba7d; border: 1px solid #d7ba7d66; }
 .fixst.no { color: #d7ba7d; }
 details.more summary { cursor: pointer; color: #9cdcfe; font-size: 12px; margin: 4px 0; }
+/* chat: small and next to the code you picked (pop), or a right panel that pushes the code over (dock) */
+#chat.pop { top: auto; right: auto; bottom: auto; width: min(480px, calc(100vw - 24px)); max-height: min(60vh, 460px); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 30px #000a; }
+#chat.dock { position: relative; height: 100vh; flex: 0 0 clamp(320px, 32vw, 520px); box-shadow: none; }
+#chat .chathead button { padding: 2px 8px; font-size: 12px; }
+#chat details.chatcode { padding: 0; max-height: none; white-space: normal; }
+#chat details.chatcode summary { cursor: pointer; padding: 6px 8px; font-size: 12px; color: var(--muted); }
+#chat details.chatcode pre { margin: 0; padding: 8px; max-height: 180px; overflow: auto; white-space: pre; border-top: 1px solid var(--line); }
+.quick { display: flex; flex-wrap: wrap; gap: 6px; }
+.quick button { font-size: 12px; padding: 3px 10px; border-radius: 12px; }
+.msg ul { margin: 4px 0; padding-left: 18px; }
+.ln .no { cursor: pointer; }
+.ln .no:hover { color: var(--text); }
+.ln.picked { background: #264f78aa !important; }
+.ln.picked .no { color: #fff; }
+#chat .chathead b, #chat .chathead button { white-space: nowrap; }
+#chat .chathead #chatctx { min-width: 0; flex: 1; }

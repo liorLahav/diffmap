@@ -783,37 +783,57 @@ async function explainBlock(code) {
 }
 
 // ---------- chat with Claude about a piece of code ----------
+// Pick code (drag-select text, or click line numbers; Shift+click picks a range) -> "Ask Claude" opens a small chat right there.
+// "Move to side" docks it in a right panel that pushes the code over (it never covers it).
+const QUICK = ['What does this do?', 'Why was it changed?', 'What can break it?', 'Where is it used?'];
 function chatPanel() {
   let el = $('#chat');
   if (!el) {
-    document.body.insertAdjacentHTML('beforeend', `<aside id="chat"><div class="chathead"><b>Ask Claude</b><span class="muted" id="chatctx"></span><span class="spacer"></span><button class="ghost" data-chatnew title="Start a new conversation">New</button><button class="ghost" data-chatclose aria-label="Close">✕</button></div>
+    document.body.insertAdjacentHTML('beforeend', `<aside id="chat"><div class="chathead"><b>Ask Claude</b><span class="muted" id="chatctx"></span><span class="spacer"></span>
+      <button class="ghost" data-chatdock title="Move the chat to a panel on the right"></button><button class="ghost" data-chatnew title="Start a new conversation">New</button><button class="ghost" data-chatclose aria-label="Close" title="Close (Esc)">✕</button></div>
       <div id="chatlog" class="scroll"></div>
-      <form id="chatform"><textarea id="chatin" rows="3" placeholder="Ask about this code. Example: What happens if the gig is not open?"></textarea><button>Send</button></form></aside>`);
+      <form id="chatform"><textarea id="chatin" rows="2" placeholder="Ask a question. Enter sends, Shift+Enter is a new line."></textarea><button>Send</button></form></aside>`);
     el = $('#chat');
   }
   el.classList.add('on');
   return el;
 }
-function openChat(context) {
+function placeChat(anchor) {
+  const el = chatPanel(), dock = store.get('chatDock', false) || !anchor;
+  el.classList.toggle('dock', dock); el.classList.toggle('pop', !dock);
+  el.querySelector('[data-chatdock]').textContent = dock ? '⇤ Float' : 'Move to side ⇥';
+  if (!dock) {
+    const w = Math.min(480, innerWidth - 24);
+    el.style.left = Math.max(12, Math.min(anchor.left, innerWidth - w - 12)) + 'px';
+    const below = anchor.bottom + 8, h = Math.min(innerHeight * 0.6, 460);
+    el.style.top = (below + h < innerHeight ? below : Math.max(12, anchor.top - h - 8)) + 'px';
+  } else el.style.left = el.style.top = '';
+}
+function openChat(context, anchor) {
   S.chat = { context, session: null, log: [] };
-  chatPanel();
-  $('#chatctx').textContent = context ? `${context.path}${context.line ? ':' + context.line : ''}` : 'whole repo';
+  S.chatAnchor = anchor ?? S.chatAnchor;
+  placeChat(anchor);
+  $('#chatctx').textContent = context ? `${context.path}${context.line ? ':' + context.line + (context.end && context.end !== context.line ? '-' + context.end : '') : ''}` : 'whole repo';
   renderChat();
   $('#chatin').focus();
 }
-// small markdown: code blocks, inline code, path:line links, paragraphs
+function closeChat() { $('#chat')?.classList.remove('on'); clearPick(); }
+// small markdown: code blocks, inline code, path:line links, paragraphs, lists
 function md(t) {
   return esc(t).replace(/```\w*\n?([\s\S]*?)```/g, (_, c) => `<pre>${c}</pre>`)
     .replace(/`([^`\n]+)`/g, '<code>$1</code>')
     .replace(/\b([\w./-]+\.\w+):(\d+)\b/g, (m, p, l) => `<a data-file="${p}" data-line="${l}">${m}</a>`)
     .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-    .split(/\n{2,}/).map(x => x.startsWith('<pre>') ? x : `<p>${x.replace(/\n/g, '<br>')}</p>`).join('');
+    .split(/\n{2,}/).map(x => x.startsWith('<pre>') ? x
+      : /^\s*[-*] /.test(x) ? `<ul>${x.split('\n').map(l => `<li>${l.replace(/^\s*[-*] /, '')}</li>`).join('')}</ul>`
+      : `<p>${x.replace(/\n/g, '<br>')}</p>`).join('');
 }
 function renderChat() {
-  const c = S.chat;
-  $('#chatlog').innerHTML = (c.context?.code ? `<pre class="chatcode">${esc(c.context.code.slice(0, 1500))}${c.context.code.length > 1500 ? '\n…' : ''}</pre>` : '')
-    + (c.log.length ? '' : '<div class="muted chathint">Claude reads the repo to answer. It does not change files.</div>')
-    + c.log.map(m => `<div class="msg ${m.who}">${m.who === 'me' ? esc(m.text) : m.who === 'wait' ? '<span class="dots">Claude is reading the code</span>' : md(m.text)}</div>`).join('');
+  const c = S.chat, busy = c.log.some(m => m.who === 'wait');
+  $('#chatlog').innerHTML = (c.context?.code ? `<details class="chatcode"${c.log.length ? '' : ' open'}><summary>The code you picked (${c.context.code.split('\n').length} lines)</summary><pre>${esc(c.context.code.slice(0, 3000))}${c.context.code.length > 3000 ? '\n…' : ''}</pre></details>` : '')
+    + c.log.map(m => `<div class="msg ${m.who}">${m.who === 'me' ? esc(m.text) : m.who === 'wait' ? '<span class="dots">Claude is reading the code</span>' : md(m.text)}</div>`).join('')
+    + (busy ? '' : `<div class="quick">${QUICK.map(q => `<button class="ghost" data-quick="${esc(q)}">${esc(q)}</button>`).join('')}</div>`)
+    + (c.log.length ? '' : '<div class="muted chathint">Claude reads the repo to answer. It does not change files.</div>');
   $('#chatlog').scrollTop = 1e9;
 }
 async function sendChat(text) {
@@ -828,34 +848,53 @@ async function sendChat(text) {
   } catch (e) { c.log.splice(-1, 1, { who: 'err', text: 'Claude failed: ' + e.message }); }
   if (S.chat === c) renderChat();
 }
-// context from a code block (or the selected part of it)
-async function codeContext(code, selected) {
-  const path = code.dataset.path, lns = [...code.querySelectorAll('.ln[data-i]')];
-  const fd = await fileData(path);
+// context from a code block: the picked lines, else the selected text, else the whole block (with +/- marks so Claude sees what changed)
+async function codeContext(code, selected, lines) {
+  const path = code.dataset.path, fd = await fileData(path);
+  const lns = lines ?? [...code.querySelectorAll('.ln[data-i]')];
+  const rows = lns.map(l => fd.rows[+l.dataset.i]).filter(Boolean);
   const unit = code.closest('[data-unit]')?.dataset.unit;
-  const first = fd.rows[+lns[0]?.dataset.i];
-  const text = selected || lns.map(l => fd.rows[+l.dataset.i]).map(r => (r.t === ' ' ? '  ' : r.t + ' ') + r.s).join('\n');
-  return { path, line: first?.n ?? first?.o, unit: unit && U(unit)?.name, code: text };
+  const num = r => r?.n ?? r?.o;
+  const text = selected || rows.map(r => `${String(num(r) ?? '').padStart(4)} ${r.t === ' ' ? ' ' : r.t} ${r.s}`).join('\n');
+  return { path, line: num(rows[0]), end: num(rows.at(-1)), unit: unit && U(unit)?.name, code: text };
 }
-// select code -> a floating "Ask Claude" button
+// pick lines by clicking their numbers (Shift+click = range)
+function clearPick() { document.querySelectorAll('.ln.picked').forEach(l => l.classList.remove('picked')); S.pick = null; $('#askSel')?.remove(); }
+function pickLine(ln, range) {
+  const code = ln.closest('.code'), all = [...code.querySelectorAll('.ln[data-i]')], i = all.indexOf(ln);
+  if (!range || S.pick?.code !== code) { clearPick(); S.pick = { code, from: i }; }
+  const [a, b] = [Math.min(S.pick.from, i), Math.max(S.pick.from, i)];
+  all.forEach((l, k) => l.classList.toggle('picked', k >= a && k <= b));
+  S.pick.lines = all.slice(a, b + 1);
+  askButton(ln.getBoundingClientRect(), async r => openChat(await codeContext(code, '', S.pick.lines), r), `Ask Claude about ${b - a + 1} line${b > a ? 's' : ''}`);
+}
+function askButton(rect, onAsk, label = 'Ask Claude about this') {
+  let b = $('#askSel');
+  if (!b) { document.body.insertAdjacentHTML('beforeend', '<button id="askSel"></button>'); b = $('#askSel'); }
+  b.textContent = label;
+  b.style.left = Math.min(rect.left, innerWidth - 240) + 'px';
+  b.style.top = Math.min(rect.bottom + 6, innerHeight - 40) + 'px';
+  b.onmousedown = e => { e.preventDefault(); const r = b.getBoundingClientRect(); b.remove(); onAsk(r); };
+}
+// select code text -> the same button
 document.addEventListener('selectionchange', () => {
   clearTimeout(S.selT);
   S.selT = setTimeout(() => {
     const sel = getSelection(), code = sel.rangeCount && sel.anchorNode?.parentElement?.closest('.code');
-    let b = $('#askSel');
-    if (!code || sel.isCollapsed || sel.toString().trim().length < 2) { b?.remove(); return; }
-    const rect = sel.getRangeAt(0).getBoundingClientRect();
-    if (!b) { document.body.insertAdjacentHTML('beforeend', '<button id="askSel">Ask Claude about this</button>'); b = $('#askSel'); }
-    b.style.left = Math.min(rect.left, innerWidth - 200) + 'px';
-    b.style.top = rect.bottom + 6 + 'px';
-    b.onmousedown = async e => { e.preventDefault(); openChat(await codeContext(code, sel.toString())); b.remove(); };
+    if (!code || sel.isCollapsed || sel.toString().trim().length < 2) { if (!S.pick) $('#askSel')?.remove(); return; }
+    const range = sel.getRangeAt(0), lines = [...code.querySelectorAll('.ln[data-i]')].filter(l => range.intersectsNode(l));
+    askButton(range.getBoundingClientRect(), async r => openChat(await codeContext(code, lines.length ? '' : sel.toString(), lines.length ? lines : undefined), r));
   }, 200);
 });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#chat.on')) closeChat(); });
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-prmine],[data-pr],[data-ask-repo],[data-explain],[data-ask],[data-chatnew],[data-chatclose],.ln[data-i]:not(.ts),[data-tour],[data-tourunit],[data-goto],[data-wt],[data-task],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
+  const t = e.target.closest('[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-prmine],[data-pr],[data-ask-repo],[data-explain],[data-ask],[data-chatnew],[data-chatclose],.ln[data-i]:not(.ts),[data-tour],[data-tourunit],[data-goto],[data-wt],[data-task],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
   if (!t) return;
+  if (t.dataset.quick) return sendChat(t.dataset.quick);
+  if (t.hasAttribute('data-chatdock')) { store.set('chatDock', !$('#chat').classList.contains('dock')); return placeChat(S.chatAnchor ?? { left: innerWidth - 500, top: 80, bottom: 80 }); }
+  if (t.classList.contains('no')) return pickLine(t.closest('.ln'), e.shiftKey);
   if (t.dataset.fix) return fixIt(+t.dataset.fix, t);
   if (t.dataset.ignore) return ignore(fkey(FIXES[+t.dataset.ignore]));
   if (t.dataset.ignorerule) return ignore(rkey(FIXES[+t.dataset.ignorerule]));
@@ -866,9 +905,9 @@ document.addEventListener('click', async e => {
   if (t.dataset.wt) { S.pr = null; store.set('pr', null); S.wt = t.dataset.wt; store.set('wt', S.wt); S.review = null; S.sig = null; S.lastSigChange = 0; renderSide(); go('#/'); return loadReview(); }
   if (t.hasAttribute('data-ask-repo')) return openChat(null);
   if (t.hasAttribute('data-explain')) return explainBlock(t.closest('.code'));
-  if (t.hasAttribute('data-ask')) return openChat(await codeContext(t.closest('.code')));
-  if (t.hasAttribute('data-chatnew')) return openChat(S.chat?.context);
-  if (t.hasAttribute('data-chatclose')) return $('#chat').classList.remove('on');
+  if (t.hasAttribute('data-ask')) return openChat(await codeContext(t.closest('.code')), t.getBoundingClientRect());
+  if (t.hasAttribute('data-chatnew')) return openChat(S.chat?.context, $('#chat').classList.contains('dock') ? undefined : S.chatAnchor);
+  if (t.hasAttribute('data-chatclose')) return closeChat();
   if (t.classList.contains('ln')) { if (getSelection().isCollapsed && !S.en.has(t.closest('.code').dataset.path + ':' + t.dataset.i)) explainBlock(t.closest('.code')); return; }
   if (t.dataset.tour) return goTour(+t.dataset.tour);
   if (t.dataset.goto) return go(t.dataset.goto);

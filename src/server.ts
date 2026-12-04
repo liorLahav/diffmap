@@ -304,7 +304,8 @@ createServer(async (req, res) => {
       if (!session && context) {
         const goal = (r.model as { notes?: { goal?: string }; headline?: string }).notes?.goal ?? (r.model as { headline?: string }).headline;
         msg = `${goal ? `The change being reviewed: ${goal}
-` : ''}The question is about ${context.path}${context.line ? ` near line ${context.line}` : ''}${context.unit ? ` (${context.unit})` : ''}:
+` : ''}The question is about ${context.path}${context.line ? ` lines ${context.line}${context.end && context.end !== context.line ? '-' + context.end : ''}` : ''}${context.unit ? ` (${context.unit})` : ''}.
+Each line: line number, then "+" (added by the change), "-" (removed) or " " (not changed), then the code.
 
 \`\`\`
 ${String(context.code ?? '').slice(0, 12000)}

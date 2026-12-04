@@ -128,7 +128,11 @@ export async function chat(cwd: string, message: string, session?: string): Prom
   if (session !== undefined && !/^[\w-]{1,100}$/.test(String(session))) throw Object.assign(new Error('bad session id'), { code: 400 });
   const r = await askFull(session ? message : `You help a developer understand code in this repository. They did not write it.
 Answer the question. Read files in the repo when you need to. Do not change any file.
-Point to code as path:line. Keep answers short. ${STE}
+How to answer:
+- Start with the answer in one or two sentences. Then add only the details that help, as a short list.
+- Point to code as path:line. Quote at most a few lines of code.
+- If you are not sure, say what you checked and what is still unknown.
+${STE}
 
 ${message}`, {
     cwd,
