@@ -167,7 +167,7 @@ function withClaude(key: string, r: Review) {
   const job = jobOf(key);
   const missing = r.claudeReq.units.filter(u => !cache.units[u.key]).length + r.claudeReq.flows.filter(f => !cache.flows[f.key]).length
     + (cache.headlines[r.claudeReq.headlineKey] ? 0 : 1);
-  const checks = { ...(m as unknown as { checks: object }).checks, state: r.run.state, tools: r.run.tools, findings: r.run.findings.map(f => withCode(r, f)), fixing: fixJob(r.model.wt as string), rules: r.rulesKey ? cache.rules?.[r.rulesKey]?.map(f => withCode(r, f)) : undefined, rulesState: r.rulesKey ? rulesJob(r.rulesKey) : undefined };
+  const checks = { ...(m as unknown as { checks: object }).checks, state: r.run.state, tools: r.run.tools, uses: r.run.uses, findings: r.run.findings.map(f => withCode(r, f)), fixing: fixJob(r.model.wt as string), rules: r.rulesKey ? cache.rules?.[r.rulesKey]?.map(f => withCode(r, f)) : undefined, rulesState: r.rulesKey ? rulesJob(r.rulesKey) : undefined };
   return { ...m, checks, claude: { ...job, version: job.version * 1000 + checksState.version, enabled: claudeEnabled, missing } };
 }
 

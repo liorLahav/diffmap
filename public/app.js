@@ -565,7 +565,7 @@ function tourSteps() {
 const goTour = i => go('#/tour/' + i);
 // static checks: what the change made (added lines / changed files). Each finding is shown in its code, with why it matters,
 // a Fix button (Claude Code edits the worktree) and an Ignore button (old code you do not want to touch now).
-const TOOLS = { biome: 'Lint (Biome)', tsc: 'Types (tsc)', knip: 'Unused code (Knip)', jscpd: 'Copy-paste (jscpd)', semgrep: 'Security (Semgrep)', rules: 'Your written rules' };
+const TOOLS = { eslint: 'Lint (project ESLint)', biome: 'Lint (Biome)', tsc: 'Types (tsc)', knip: 'Unused code (Knip)', jscpd: 'Copy-paste (jscpd)', semgrep: 'Security (Semgrep)', rules: 'Your written rules' };
 const TOOLMK = { rules: '✎', jscpd: '⧉', semgrep: '⛨', knip: '∅', tsc: 'T' };
 const WHY = {
   noExplicitAny: '`any` turns off type checks for this value. Wrong data can then pass through with no error.',
@@ -580,7 +580,7 @@ const WHY = {
   'unused-dependency': 'The package is installed but no code uses it. It makes installs slower and bigger.',
   'unlisted-dependency': 'The code uses a package that package.json does not list. A clean install will fail.',
 };
-const TOOLWHY = { biome: 'Biome found a pattern that often causes bugs or makes code hard to read.', tsc: 'TypeScript says this code is not correct for its types. It can fail when it runs.',
+const TOOLWHY = { eslint: "The project's own ESLint rules say this line is wrong.", biome: 'Biome found a pattern that often causes bugs or makes code hard to read.', tsc: 'TypeScript says this code is not correct for its types. It can fail when it runs.',
   semgrep: 'Semgrep found a pattern that can be a security problem.', rules: "This line breaks a rule in the repo's written rules.", knip: 'Knip found code that nothing uses.', jscpd: 'Copied code.' };
 const BIG = new Set(['noExcessiveCognitiveComplexity', 'duplicate', 'unused-file']); // fixes that usually touch many lines
 const FIXES = []; // ponytail: findings by index for the buttons; grows per render, small
@@ -634,17 +634,17 @@ function checksHtml(r) {
         ${fs.length > 3 ? `<details class="more"><summary>${fs.length - 3} more</summary>${fs.slice(3, 40).map(snip).join('')}${fs.length > 40 ? `<div class="muted">+${fs.length - 40} more. Open the files to see them.</div>` : ''}</details>` : ''}</div>`;
     }).join('');
   };
-  const tools = ['biome', 'tsc', 'semgrep', 'jscpd', 'knip'].map(t => {
+  const tools = ['eslint', 'biome', 'tsc', 'semgrep', 'jscpd', 'knip'].filter(t => !/does not use/.test(c.tools?.[t] ?? '')).map(t => {
     const fs = all.filter(f => f.tool === t), st = c.tools?.[t];
-    const why = !st ? (c.state === 'running' ? 'running…' : '') : /^\d+ found$/.test(st) ? '' : st;
-    return `<div class="tourq">${TOOLS[t]} · ${why ? `<span class="muted">${esc(why)}</span>` : fs.length}</div>${fs.length ? group(fs) : ''}`;
+    const why = !st ? (c.state === 'running' ? 'running…' : '') : /^\d+ found$/.test(st) ? '' : st.replace(/^\d+ found · /, '');
+    return `<div class="tourq">${TOOLS[t]} · ${/^\d/.test(st ?? "") ? fs.length : ""}${why ? ` <span class="muted">${esc(why)}</span>` : ""}</div>${fs.length ? group(fs) : ''}`;
   }).join('');
   const st = c.rulesState?.state, rules = all.filter(f => f.tool === 'rules');
   const rulesPart = !c.rulesFile ? '<div class="muted">This repo has no CLAUDE.md or AGENTS.md, so there are no written rules to check.</div>'
     : st === 'done' ? (rules.length ? group(rules) : `<div class="muted">The change follows the rules in ${esc(c.rulesFile)}.</div>`)
     : st === 'running' ? `<div class="muted">Claude is checking the change against ${esc(c.rulesFile)}…</div>`
     : `${st === 'error' ? `<div class="warn">The check failed: ${esc(c.rulesState.error)}</div>` : ''}<button class="ghost" data-rulescheck>Check the change against ${esc(c.rulesFile)}</button>`;
-  const note = `<div class="muted">Only problems on lines this change added. Old code is not checked.${c.canFix ? '' : ' Fix works only for a local worktree, not for a PR or a commit range.'}</div>`;
+  const note = `<div class="muted">Only problems on lines this change added. Old code is not checked.${c.uses?.length ? ` The project's own tool settings win over diffmap's: ${c.uses.map(u => `<code>${esc(u)}</code>`).join(', ')}.` : ''}${c.canFix ? '' : ' Fix works only for a local worktree, not for a PR or a commit range.'}</div>`;
   const fx = c.fixing ?? {}, last = fx.running ? `<div class="fixst">Claude is fixing ${fx.running} problem${fx.running > 1 ? 's' : ''}…</div>` : fx.last ? `<div class="fixst">Last fix: ${esc(fx.last)}</div>` : '';
   const ignNote = nIgn ? `<div class="muted">${nIgn} ignored. <a data-unignore>Show them again</a></div>` : '';
   return `${note}${last}${ignNote}${tools}<div class="tourq">Your written rules (${esc(c.rulesFile ?? 'none')})${st === 'done' ? ' · ' + rules.length : ''}</div>${rulesPart}`;

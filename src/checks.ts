@@ -4,15 +4,15 @@
 // The repo's written rules (CLAUDE.md / AGENTS.md) are checked by Claude on demand (claude.ts).
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, rmSync, readdirSync } from 'node:fs';
-import { join, dirname, delimiter } from 'node:path';
+import { join, dirname, delimiter, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 
-export type Tool = 'biome' | 'tsc' | 'knip' | 'jscpd' | 'semgrep' | 'rules';
+export type Tool = 'eslint' | 'biome' | 'tsc' | 'knip' | 'jscpd' | 'semgrep' | 'rules';
 export interface Finding { tool: Tool; path: string; line: number; rule: string; message: string; severity: 'error' | 'warning' | 'info'; added: boolean }
 export interface ChangedFile { path: string; text: string; added: Set<number> }
-export interface CheckRun { state: 'running' | 'done'; findings: Finding[]; tools: Partial<Record<Tool, string>> }
+export interface CheckRun { state: 'running' | 'done'; findings: Finding[]; tools: Partial<Record<Tool, string>>; uses: string[] }
 
 const sha = (s: string) => createHash('sha1').update(s).digest('hex');
 const req = createRequire(import.meta.url);
@@ -42,7 +42,7 @@ export function checksFor(key: string, wt: string, files: ChangedFile[], local: 
   const hit = runs.get(key);
   if (hit) return hit;
   if (runs.size > 30) runs.delete(runs.keys().next().value!);
-  const r: CheckRun = { state: 'running', findings: [], tools: {} };
+  const r: CheckRun = { state: 'running', findings: [], tools: {}, uses: [] };
   runs.set(key, r);
   runAll(wt, files, local, r).catch(e => { r.tools.biome ??= 'failed: ' + (e as Error).message; })
     .finally(() => { r.state = 'done'; checks.version++; });
@@ -57,12 +57,25 @@ async function runAll(wt: string, files: ChangedFile[], local: boolean, r: Check
   try {
     // temp copy of the changed files (new text), so PRs never run code and the worktree is never touched
     for (const f of files) if (LINTABLE.test(f.path)) { const p = join(dir, f.path); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, f.text); }
-    const cfgName = ['biome.json', 'biome.jsonc'].find(n => existsSync(join(wt, n)));
-    writeFileSync(join(dir, cfgName ?? 'biome.json'), biomeConfig(cfgName && readFileSync(join(wt, cfgName), 'utf8')));
+    // the project's own tools and configs win over ours
+    const has = (...names: string[]) => names.find(n => existsSync(join(wt, n)));
+    const pkg = (() => { try { return JSON.parse(readFileSync(join(wt, 'package.json'), 'utf8')); } catch { return {}; } })();
+    const cfgName = has('biome.json', 'biome.jsonc');
+    const eslintCfg = has(...['js', 'mjs', 'cjs', 'ts', 'mts', 'cts'].map(e => 'eslint.config.' + e), '.eslintrc', '.eslintrc.js', '.eslintrc.cjs', '.eslintrc.json', '.eslintrc.yml', '.eslintrc.yaml') ?? (pkg.eslintConfig ? 'package.json eslintConfig' : undefined);
+    const jscpdCfg = has('.jscpd.json') ?? (pkg.jscpd ? 'package.json jscpd' : undefined);
+    const semgrepCfg = has('.semgrep.yml', '.semgrep.yaml', '.semgrep');
+    const knipCfg = has('knip.json', 'knip.jsonc', '.knip.json', '.knip.jsonc', 'knip.ts', 'knip.js', 'knip.config.ts', 'knip.config.js') ?? (pkg.knip ? 'package.json knip' : undefined);
+    r.uses = [cfgName, eslintCfg, has('tsconfig.json'), knipCfg, jscpdCfg, semgrepCfg].filter((x): x is string => !!x);
+    // a project that lints with ESLint (and has no biome.json): ESLint lints, Biome only checks complexity
+    const biomeOnlyComplexity = !!eslintCfg && !cfgName;
+    writeFileSync(join(dir, cfgName ?? 'biome.json'), biomeConfig(cfgName && readFileSync(join(wt, cfgName), 'utf8'), biomeOnlyComplexity));
+    if (jscpdCfg === '.jscpd.json') writeFileSync(join(dir, '.jscpd.json'), readFileSync(join(wt, '.jscpd.json')));
     const jobs: [Tool, () => Promise<Finding[] | string>][] = [
+      ['eslint', () => !eslintCfg ? Promise.resolve('skipped: the project does not use ESLint')
+        : !local ? Promise.resolve(`skipped: the project uses ESLint (${eslintCfg}); it runs only for local worktrees`) : eslint(wt, files.filter(f => /\.(c|m)?(j|t)sx?$/i.test(f.path)).map(f => f.path))],
       ['biome', () => biome(dir)],
-      ['semgrep', () => semgrep(dir)],
-      ['jscpd', () => jscpd(local ? wt : dir, byPath)],
+      ['semgrep', () => semgrep(dir, semgrepCfg && join(wt, semgrepCfg))],
+      ['jscpd', () => jscpd(local ? wt : dir, byPath, !!jscpdCfg)],
       ['tsc', () => !local ? Promise.resolve('skipped: only for local worktrees') : tsc(wt)],
       ['knip', () => !local ? Promise.resolve('skipped: only for local worktrees') : knip(wt, byPath)],
     ];
@@ -77,20 +90,35 @@ async function runAll(wt: string, files: ChangedFile[], local: boolean, r: Check
             // ponytail: Biome reports complexity on the function's first line; count it when lines were added in the next 60 lines (use the unit range if this misfires)
             || (f.rule === 'noExcessiveCognitiveComplexity' && [...byPath.get(f.path)!.added].some(n => n >= f.line && n < f.line + 60)));
         r.findings.push(...mine);
-        r.tools[tool] = `${mine.length} found`;
+        r.tools[tool] = `${mine.length} found` + (tool === 'biome' && biomeOnlyComplexity ? ' · complexity only, the project lints with ESLint' : '');
       } catch (e) { r.tools[tool] = 'failed: ' + (e as Error).message.slice(0, 200); }
     }));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 /** the repo's biome.json (or a default), plus the complexity rule: too many branches in one function */
-function biomeConfig(repo: string | undefined) {
+function biomeConfig(repo: string | undefined, onlyComplexity = false) {
   // biome-ignore lint/suspicious/noExplicitAny: free-form JSON config
   let j: any;
   try { j = repo ? JSON.parse(repo) : { root: true, vcs: { enabled: false }, files: { ignoreUnknown: true }, javascript: { parser: { unsafeParameterDecoratorsEnabled: true } } }; }
   catch { return repo!; } // ponytail: JSONC with comments stays as is (no complexity rule)
+  if (onlyComplexity) j.linter = { rules: { recommended: false, complexity: { noExcessiveCognitiveComplexity: 'warn' } } };
   ((((j.linter ??= {}).rules ??= {}).complexity ??= {}).noExcessiveCognitiveComplexity ??= 'warn');
   return JSON.stringify(j);
+}
+
+/** the project's own ESLint, with its own config and plugins (loads repo code: local worktrees only) */
+async function eslint(wt: string, paths: string[]): Promise<Finding[] | string> {
+  const bin = join(wt, 'node_modules', 'eslint', 'bin', 'eslint.js');
+  if (!existsSync(bin)) return 'skipped: the project uses ESLint, but it is not installed (run npm install in the repo)';
+  if (!paths.length) return [];
+  const { out, err } = await run(process.execPath, [bin, '-f', 'json', '--no-error-on-unmatched-pattern', ...paths], wt);
+  const j = (() => { try { return JSON.parse(out.slice(out.indexOf('['))); } catch { return undefined; } })();
+  if (!j) throw new Error(err.split('\n').filter(Boolean).pop() ?? 'no output');
+  return j.flatMap((f: { filePath: string; messages: { ruleId: string | null; line?: number; message: string; severity: number }[] }) => f.messages.map(m => ({
+    tool: 'eslint' as const, path: relative(wt, f.filePath), line: m.line ?? 1, rule: m.ruleId ?? 'parse', message: m.message,
+    severity: m.severity === 2 ? 'error' as const : 'warning' as const, added: false,
+  })));
 }
 
 async function biome(dir: string): Promise<Finding[]> {
@@ -109,12 +137,12 @@ function semgrepBin(): { bin: string; env: NodeJS.ProcessEnv } | undefined {
   for (const d of dirs) for (const n of ['semgrep.exe', 'semgrep']) if (d && existsSync(join(d, n))) return { bin: join(d, n), env: { ...process.env, PATH: d + delimiter + process.env.PATH } };
   return undefined;
 }
-async function semgrep(dir: string): Promise<Finding[] | string> {
+async function semgrep(dir: string, projectRules?: string): Promise<Finding[] | string> {
   if (process.env.DIFFMAP_SEMGREP === 'off') return 'skipped: turned off';
   const s = semgrepBin();
   if (!s) return 'skipped: not installed (pip install semgrep)';
   // ponytail: p/default rules come from the Semgrep registry (network); set DIFFMAP_SEMGREP to a local rules file for offline
-  const { out, err } = await run(s.bin, ['scan', '--config', process.env.DIFFMAP_SEMGREP ?? 'p/default', '--json', '--metrics=off', '--quiet', '.'], dir, s.env);
+  const { out, err } = await run(s.bin, ['scan', '--config', process.env.DIFFMAP_SEMGREP ?? projectRules ?? 'p/default', '--json', '--metrics=off', '--quiet', '.'], dir, s.env);
   const j = json(out);
   if (!j) throw new Error(err.split('\n').filter(Boolean).pop() ?? 'no output');
   return (j.results ?? []).map((x: { path: string; check_id: string; start: { line: number }; extra: { message: string; severity: string } }) => ({
@@ -123,10 +151,11 @@ async function semgrep(dir: string): Promise<Finding[] | string> {
   }));
 }
 
-async function jscpd(root: string, changed: Map<string, ChangedFile>): Promise<Finding[]> {
+async function jscpd(root: string, changed: Map<string, ChangedFile>, projectCfg: boolean): Promise<Finding[]> {
   const out = join(tmpdir(), 'diffmap-jscpd-' + sha(root + Date.now()).slice(0, 10));
   try {
-    await run(process.execPath, [JSCPD, '.', '--silent', '--reporters', 'json', '--output', out, '--min-lines', '6', '--ignore', '**/node_modules/**,**/dist/**,**/build/**,**/*.min.js,**/generated/**,**/package-lock.json,**/*.lock'], root);
+    await run(process.execPath, [JSCPD, '.', '--silent', '--reporters', 'json', '--output', out, ...(projectCfg ? [] // the project's .jscpd.json sets the limits and ignores
+      : ['--min-lines', '6', '--ignore', '**/node_modules/**,**/dist/**,**/build/**,**/*.min.js,**/generated/**,**/package-lock.json,**/*.lock'])], root);
     const j = JSON.parse(readFileSync(join(out, 'jscpd-report.json'), 'utf8'));
     const found: Finding[] = [];
     for (const d of j.duplicates ?? []) {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checksFor } from '../src/checks.ts';
@@ -25,4 +25,15 @@ test('checks report only problems the change made (added lines), incl. copy-past
   assert.ok(!got.some(g => g.startsWith('jscpd:src/a.ts')), 'the old copy in a.ts is not');
   assert.ok(got.includes('biome:src/c.ts:noExcessiveCognitiveComplexity'), 'a too-complex function with added lines is reported: ' + got.join());
   assert.equal(run.tools.tsc, 'skipped: only for local worktrees');
+});
+
+test("the project's own tools win: with an ESLint config, Biome only checks complexity", async () => {
+  process.env.DIFFMAP_SEMGREP = 'off';
+  const wt = mkdtempSync(join(tmpdir(), 'dm-wt-'));
+  writeFileSync(join(wt, 'eslint.config.mjs'), 'export default [];\n');
+  const run = checksFor('t2', wt, [{ path: 'src/a.ts', text: 'let a = 1;\nif (a == 1) { console.log(a); }\n', added: new Set([1, 2]) }], false);
+  while (run.state === 'running') await new Promise(r => setTimeout(r, 50));
+  assert.deepEqual(run.findings.filter(f => f.tool === 'biome'), [], 'Biome lint rules are off');
+  assert.ok(run.uses.includes('eslint.config.mjs'));
+  assert.match(run.tools.eslint ?? '', /only for local worktrees/);
 });
