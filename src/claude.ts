@@ -191,28 +191,38 @@ ${message}`, {
   return { answer: r.result, session: r.session ?? session };
 }
 
-/** Does the change follow the repo's own written rules (CLAUDE.md / AGENTS.md)? One Claude call, on demand, cached. */
+// what AI-written code most often gets wrong and no linter sees. Checked on every change, rules file or not
+export const RISKS = `- An action that changes data and never checks that the caller may do it (the caller's id is not compared with the owner).
+- The caller's identity (userId, customerId, workerId…) taken from request arguments instead of the authenticated request.
+- A fallback that quietly picks a default or the first user / row (list()[0], users[0]) when the real one is missing.
+- A bound or condition that disagrees with its own error message, name or comment (says 1-5, checks < 0).
+- A state change that does not check the current state first (cancel or edit something already done or closed).
+- A test removed, or changed so that it accepts a known bug.`;
+/** Does the change follow the repo's own written rules (CLAUDE.md / AGENTS.md), and does it avoid the common risks above? One Claude call per change, cached. */
 const ruleJobs = new Map<string, { state: 'running' | 'error'; error?: string }>();
 export const rulesJob = (key: string) => cache.rules?.[key] ? { state: 'done' as const } : ruleJobs.get(key) ?? { state: 'idle' as const };
 export function checkRules(key: string, rulesFile: string, rules: string, code: string) {
   if (!enabled || ruleJobs.get(key)?.state === 'running' || cache.rules?.[key]) return;
   ruleJobs.set(key, { state: 'running' });
-  const prompt = `These are the rules for code in this repository (from ${rulesFile}). Project rules come from the repository; "your rules" are the developer's own.
+  const prompt = `${rules ? `These are the rules for code in this repository (from ${rulesFile}). Project rules come from the repository; "your rules" are the developer's own.
 When a project rule and one of your rules disagree, the project rule wins: do not report the conflicting rule of yours. Use your rules only where they do not conflict.
 <rules>
 ${rules}
 </rules>
+` : 'This repository has no written rules.\n'}
+Also check these common risks (report them with "from": "risk"):
+${RISKS}
 
 Below is a code change. Lines start with "+" (added), "-" (removed) or " " (context); each line has "path:line" before it.
-List every place where an ADDED line breaks one of the rules above. Only rules that apply to code (skip workflow rules like "commit often").
-Do not report style a linter would catch unless a rule names it. Do not invent rules.
+List every place where the change breaks one of the rules above or has one of the risks. Point at the ADDED line (for a removed test: the first removed line).
+Only rules that apply to code (skip workflow rules like "commit often"). Do not report style a linter would catch unless a rule names it. Do not invent rules. Report only what you can see in the change, not guesses about code you cannot see.
 ${STE}
-Return ONLY JSON: [{"path": "...", "line": 12, "rule": "the rule, quoted short", "from": "project" or "yours", "message": "what breaks it, one sentence"}]. Return [] if nothing breaks a rule.
+Return ONLY JSON: [{"path": "...", "line": 12, "rule": "the rule or risk, quoted short", "from": "project" or "yours" or "risk", "message": "what goes wrong, one sentence"}]. Return [] if nothing is wrong.
 
 ${code}`;
   ask(prompt).then(text => {
     const arr = JSON.parse(/\[[\s\S]*\]/.exec(text)?.[0] ?? '[]');
-    (cache.rules ??= {})[key] = (Array.isArray(arr) ? arr : []).filter(h => h && typeof h.path === 'string').map(h => ({ path: h.path, line: Number(h.line) || 0, rule: (h.from === 'yours' ? 'yours: ' : '') + String(h.rule ?? ''), message: String(h.message ?? '') }));
+    (cache.rules ??= {})[key] = (Array.isArray(arr) ? arr : []).filter(h => h && typeof h.path === 'string').map(h => ({ path: h.path, line: Number(h.line) || 0, rule: (h.from === 'yours' ? 'yours: ' : h.from === 'risk' ? 'risk: ' : '') + String(h.rule ?? ''), message: String(h.message ?? '') }));
     save();
     ruleJobs.delete(key);
   }).catch(e => ruleJobs.set(key, { state: 'error', error: String(e.message ?? e) }));

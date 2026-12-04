@@ -496,3 +496,11 @@ body.ctrl .code :is(.fxtag, .linttag) { display: none; }
 .paths .step.ref { opacity: .55; }
 .paths .step.ref .muted { margin-left: 8px; font-size: 13px; }
 .stepv .codehint { font-size: 13px; margin: 6px 0 0; }
+
+/* sidebar: one triage line per agent's change */
+.wt .tsub { font-size: 13px; color: var(--ink, #dfdedb); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wt .tri { font-size: 13px; color: var(--muted, #9e9d99); margin-top: 2px; line-height: 1.45; }
+.wt .tri .bad { color: #f0907a; font-weight: 500; }
+.wt .tri .good { color: #7fc79a; }
+.wt .tri .warnc { color: #d9b36a; }
+.linttag.risk { color: #f0907a; background: #3a2420; }

@@ -6,7 +6,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('dm:' + k, JSON.stringify(v)); } catch { /* private mode */ } },
 };
 const S = {
-  lint: new Map(), chat: null, pr: store.get('pr', null), prs: {}, minePRs: store.get('minePRs', true), meLogin: store.get('me', ''), wts: [], roots: [], wt: store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
+  lint: new Map(), triage: {}, chat: null, pr: store.get('pr', null), prs: {}, minePRs: store.get('minePRs', true), meLogin: store.get('me', ''), wts: [], roots: [], wt: store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
   left: store.get('left', 'map'), sig: null, cv: -1, lastSigChange: 0, auto: store.get('auto', true), short: store.get('short', true), autoFired: null, fileMode: 'skim', filter: '',
 };
 const U = id => S.review?.units[id];
@@ -60,6 +60,7 @@ async function loadReview() {
     const r = await api('/api/review', P());
     if (S.review?.sig !== r.sig) { S.files.clear(); if (S.sig) S.lastSigChange = Date.now(); }
     S.review = r; S.sig = r.sig; S.cv = r.claude.version;
+    if (S.wts.length) renderSide(); // the open change's triage line counts from the loaded review
   } catch (e) {
     S.review = null;
     $('#view').innerHTML = `<div class="empty">Could not read this diff: ${esc(e.message)}</div>`;
@@ -120,10 +121,34 @@ async function openPR(wt, n, el) {
   S.wt = wt; S.pr = { wt, n }; store.set('pr', S.pr); store.set('wt', wt);
   S.review = null; S.sig = null; S.lastSigChange = 0; renderSide(); go('#/'); loadReview();
 }
+// one line per agent's change, so you can pick what to review first without opening each: problems, missing tests or notes, files another agent also edits
+function triageLine(w) {
+  const t = S.triage[w.path]?.data;
+  if (!t || !t.files.length) return '';
+  const cur = w.path === S.wt && !S.pr && S.review ? S.review : null;
+  const n = cur ? todoCount(cur) : (t.lint ?? 0) + (t.risks ?? 0);
+  const shares = S.wts.filter(o => o !== w && o.repo === w.repo && S.triage[o.path]?.data)
+    .map(o => [o.branch, S.triage[o.path].data.files.filter(f => t.files.includes(f)).length]).filter(([, k]) => k);
+  const bits = [
+    cur || t.lint != null || t.risks != null ? (n ? `<b class="bad">${n} to do</b>` : '<span class="good">nothing to do</span>') : '<span>not opened</span>',
+    t.code && !t.tests ? '<b class="bad">no tests</b>' : '',
+    t.notes ? '' : 'no notes',
+    shares.length ? `<span class="warnc" title="These changes edit the same files: merge one, then check the other">shares files with ${shares.map(([b, k]) => `${esc(b.split('/').pop())} (${k})`).join(', ')}</span>` : '',
+  ].filter(Boolean);
+  return `${t.subject ? `<div class="tsub">${esc(t.subject)}</div>` : ''}<div class="tri">${bits.join(' · ')}</div>`;
+}
+function loadTriage(ws) {
+  for (const w of ws) {
+    const key = `${w.changes}|${w.ahead}|${w.path === S.wt ? S.review?.sig : ''}|${S.review?.claude?.version ?? ''}`;
+    if (S.triage[w.path]?.key === key) continue;
+    S.triage[w.path] = { key, data: S.triage[w.path]?.data };
+    api('/api/triage', { wt: w.path }).then(d => { S.triage[w.path].data = d; renderSide(); }).catch(() => {});
+  }
+}
 function renderSide() {
   const item = w => `<div class="wt ${w.path === S.wt && !S.pr ? 'on' : ''}" data-wt="${esc(w.path)}" title="${esc(w.path)}">
       ${w.changes ? `<span class="badge" title="uncommitted files">${w.changes}</span>` : ''}${w.ahead ? `<span class="badge up" title="commits not on main">${w.ahead}↑</span>` : ''}
-      <span class="br">${esc(w.branch)}</span><div class="p">${esc(w.path)}</div></div>`;
+      <span class="br">${esc(w.branch)}</span>${triageLine(w)}<div class="p">${esc(w.path)}</div></div>`;
   for (const w of S.wts) if (!S.prs[w.repo]) {
     S.prs[w.repo] = { loading: true };
     api('/api/prs', { wt: w.path }).then(r => { S.prs[w.repo] = r; if (r.me && !S.meLogin) { S.meLogin = r.me; store.set('me', r.me); } if (r.prs?.length || r.error) renderSide(); }).catch(() => { S.prs[w.repo] = { prs: [] }; });
@@ -136,6 +161,7 @@ function renderSide() {
   // a repo with open PRs stays visible even when its worktrees are clean
   const active = S.wts.filter(w => w.changes || w.ahead || w.path === S.wt || S.prs[w.repo]?.prs?.some(x => !S.minePRs || x.author.toLowerCase() === S.meLogin.toLowerCase()));
   const clean = S.wts.filter(w => !active.includes(w));
+  loadTriage(active.filter(w => w.changes || w.ahead));
   const anyPR = Object.values(S.prs).some(p => p.prs?.length);
   const err = Object.values(S.prs).find(p => p.error)?.error;
   $('#wts').innerHTML = (err ? `<div class="prerr" title="${esc(err)}">Some pull requests did not load (hover for why)</div>` : '') + (anyPR ? `<div class="prfilter"><span>Pull requests</span><button class="ghost ${S.minePRs ? 'on' : ''}" data-prmine="1" title="PRs opened by ${esc(S.meLogin || '?')}">Mine</button><button class="ghost ${S.minePRs ? '' : 'on'}" data-prmine="0">All</button>
@@ -369,7 +395,7 @@ function paths() {
 // problems (not ignored) inside a function: the To do items you see on this step
 function problemsIn(u, ign = ignored()) {
   const c = S.review.checks ?? {};
-  return [...(c.findings ?? []), ...(c.rules ?? []).map(h => ({ ...h, tool: 'rules' }))].filter(f => f.path === u.file && f.line >= u.start && f.line <= u.end && !isIgnored(f, ign)).length;
+  return [...(c.findings ?? []), ...(c.rules ?? []).map(h => ({ ...h, tool: claudeTool(h) }))].filter(f => f.path === u.file && f.line >= u.start && f.line <= u.end && !isIgnored(f, ign)).length;
 }
 function about(r) {
   const n = r.notes, c = r.claude;
@@ -575,8 +601,10 @@ async function showMonaco(body, fd) {
 
 // static checks: what the change made (added lines / changed files). Each finding is shown in its code, with why it matters,
 // a Fix button (Claude Code edits the worktree) and an Ignore button (old code you do not want to touch now).
-const TOOLS = { eslint: 'Lint (project ESLint)', biome: 'Lint (Biome)', tsc: 'Types (tsc)', knip: 'Unused code (Knip)', jscpd: 'Copy-paste (jscpd)', semgrep: 'Security (Semgrep)', rules: 'Your written rules' };
-const TOOLMK = { rules: '✎', jscpd: '⧉', semgrep: '⛨', knip: '∅', tsc: 'T' };
+const TOOLS = { eslint: 'Lint (project ESLint)', biome: 'Lint (Biome)', tsc: 'Types (tsc)', knip: 'Unused code (Knip)', jscpd: 'Copy-paste (jscpd)', semgrep: 'Security (Semgrep)', rules: 'Your written rules', risk: 'Common risk' };
+// Claude's hits: a written rule, or one of the common risks it checks on every change
+const CLAUDE_TOOLS = new Set(['rules', 'risk']), claudeTool = h => /^risk: /.test(h.rule) ? 'risk' : 'rules';
+const TOOLMK = { rules: '✎', risk: '⚠', jscpd: '⧉', semgrep: '⛨', knip: '∅', tsc: 'T' };
 const WHY = {
   noExplicitAny: '`any` turns off type checks for this value. Wrong data can then pass through with no error.',
   useConst: 'The value never changes. `const` tells the reader that, and stops a change by mistake later.',
@@ -591,7 +619,7 @@ const WHY = {
   'unlisted-dependency': 'The code uses a package that package.json does not list. A clean install will fail.',
 };
 const TOOLWHY = { eslint: "The project's own ESLint rules say this line is wrong.", biome: 'Biome found a pattern that often causes bugs or makes code hard to read.', tsc: 'TypeScript says this code is not correct for its types. It can fail when it runs.',
-  semgrep: 'Semgrep found a pattern that can be a security problem.', rules: "This line breaks a rule in the repo's written rules.", knip: 'Knip found code that nothing uses.', jscpd: 'Copied code.' };
+  semgrep: 'Semgrep found a pattern that can be a security problem.', rules: "This line breaks a rule in the repo's written rules.", risk: 'A mistake AI-written code often makes and no linter sees.', knip: 'Knip found code that nothing uses.', jscpd: 'Copied code.' };
 const BIG = new Set(['noExcessiveCognitiveComplexity', 'duplicate', 'unused-file']); // fixes that usually touch many lines
 const FIXES = []; // ponytail: findings by index for the buttons; grows per render, small
 const fixState = new Map(); // finding key -> 'running' | answer
@@ -630,7 +658,7 @@ async function fillSnips() {
 // ---------- To do: what you must act on. Static checks, then Claude's check against the written rules ----------
 function todoItems(r) {
   const c = r.checks ?? {}, ign = ignored();
-  const raw = [...(c.findings ?? []), ...(c.rules ?? []).map(h => ({ ...h, tool: 'rules' }))];
+  const raw = [...(c.findings ?? []), ...(c.rules ?? []).map(h => ({ ...h, tool: claudeTool(h) }))];
   return { c, raw, all: raw.filter(f => !isIgnored(f, ign)) };
 }
 const goneTests = r => r.files.filter(f => f.layer === 'tests' && f.status === 'D');
@@ -660,24 +688,25 @@ function renderTodo() {
         ${fs.length > 3 ? `<details class="more"><summary>${fs.length - 3} more</summary>${fs.slice(3, 40).map(snip).join('')}${fs.length > 40 ? `<div class="muted">+${fs.length - 40} more. Open the files to see them.</div>` : ''}</details>` : ''}</div>`;
     }).join('');
   };
-  const stat = all.filter(f => f.tool !== 'rules'), rules = all.filter(f => f.tool === 'rules');
+  const stat = all.filter(f => !CLAUDE_TOOLS.has(f.tool)), rules = all.filter(f => CLAUDE_TOOLS.has(f.tool));
   const ran = ['eslint', 'biome', 'tsc', 'semgrep', 'jscpd', 'knip'].filter(t => !/does not use/.test(c.tools?.[t] ?? ''))
     .map(t => `<li><b>${TOOLS[t]}</b> <span class="muted">${esc(c.tools?.[t] ?? (c.state === 'running' ? 'running…' : ''))}</span></li>`).join('');
   const st = c.rulesState?.state;
-  const rulesPart = !c.rulesFile ? '<div class="muted">No written rules: the repo has no CLAUDE.md or AGENTS.md and you have no ~/.claude/CLAUDE.md.</div>'
-    : st === 'done' ? (rules.length ? group(rules) : '<div class="ok">✓ The change follows the written rules.</div>')
+  const rulesPart = !c.rulesState ? '<div class="muted">No code changed.</div>'
+    : st === 'done' ? (rules.length ? group(rules) : `<div class="ok">✓ Nothing found${c.rulesFile ? ': the change follows the written rules' : ''}.</div>`)
     : st === 'running' ? '<div class="muted">Claude is checking the change…</div>'
-    : `${st === 'error' ? `<div class="warn">The check failed: ${esc(c.rulesState.error)}</div>` : ''}<button data-rulescheck>Check the change against the rules</button>`;
+    : !r.claude?.enabled ? '<div class="muted">Claude is off, so nothing reads the change for these.</div>'
+    : `${st === 'error' ? `<div class="warn">The check failed: ${esc(c.rulesState.error)}</div>` : '<div class="muted">Runs when Claude summarizes the change.</div>'}<button data-rulescheck>Check now</button>`;
   const fx = c.fixing ?? {}, last = fx.running ? `<div class="fixst">Claude is fixing ${fx.running} problem${fx.running > 1 ? 's' : ''}…</div>` : fx.last ? `<div class="fixst">Last fix: ${esc(fx.last)}</div>` : '';
   $('#view').innerHTML = `<div class="todo">
     <h1>To do${todoCount(r) ? ` <span class="cnt">${todoCount(r)}</span>` : ''}</h1>
     <p class="muted">Problems in the lines this change added. Old code is not checked. Fix each one, or Ignore it if you won't touch it now.${c.canFix ? '' : ' Fix only works on a local folder, not on a PR or a commit range.'}</p>
     ${last}${testsPart}
+    <section><h2>Claude checks${rules.length ? ` <span class="cnt">${rules.length}</span>` : ''}</h2>
+      <p class="muted">What linters miss: who may do an action, ids taken from the request, quiet fallbacks to the first user, checks that disagree with their message, missing state checks, weakened tests${c.rulesFile ? `, and the rules in ${esc(c.rulesFile)} (the project's rules win)` : ''}.</p>${rulesPart}</section>
     <section><h2>Static checks${stat.length ? ` <span class="cnt">${stat.length}</span>` : ''}</h2>
       ${stat.length ? group(stat) : c.state === 'running' ? '<div class="muted">Running…</div>' : '<div class="ok">✓ No problems found.</div>'}
       <details class="more"><summary>Which tools ran</summary><ul class="ran">${ran}</ul>${c.uses?.length ? `<div class="muted">The project's own settings win over diffmap's: ${c.uses.map(u => `<code>${esc(u)}</code>`).join(', ')}.</div>` : ''}</details></section>
-    <section><h2>Claude rule checks${rules.length ? ` <span class="cnt">${rules.length}</span>` : ''}</h2>
-      ${c.rulesFile ? `<p class="muted">Claude reads the change against ${esc(c.rulesFile)}. When they disagree, the project's rules win.</p>` : ''}${rulesPart}</section>
     ${n?.questions?.length ? `<section><h2>Questions to answer</h2><ul class="qs">${n.questions.map(q => `<li>${linkFiles(q, r)}</li>`).join('')}</ul></section>` : ''}
     ${n?.decisions?.length ? `<section><h2>Choices the agent made for you</h2><div class="decs">${n.decisions.map(d => `<div class="dec"><b>${esc(d.chose)}</b>${d.instead ? ` <span class="muted">instead of</span> ${esc(d.instead)}` : ''}${d.why ? `<div class="muted">${linkFiles(d.why, r)}</div>` : ''}${d.file ? `<a data-file="${esc(d.file)}">${esc(d.file)}</a>` : ''}</div>`).join('')}</div></section>` : ''}
     ${nIgn ? `<div class="muted">${nIgn} ignored. <a data-unignore>Show them again</a></div>` : ''}</div>`;
