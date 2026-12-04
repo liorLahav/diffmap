@@ -472,11 +472,12 @@ async function renderFlowPage(key) {
       return `<a class="step${on ? ' on' : ''}${u.change ? '' : ' same'}" data-step="${pi}.${si}" style="--d:${Math.min(s.d, 6)}"><span class="sn">${s.d ? '↳' : '●'}</span><span class="sname" title="${esc(u.name)} · ${esc(u.file)}">${u.name.includes('.') ? `<span class="cls">${esc(u.name.slice(0, u.name.lastIndexOf('.') + 1))}</span>` : ''}${esc(u.name.split('.').pop())}</span>${n ? `<span class="pb" title="${n} problem${n > 1 ? 's' : ''} to look at">${n}</span>` : ''}${uniqFacts(u.facts.filter(x => x.kind !== 'route' && x.kind !== 'trigger')).slice(0, 2).map(x => `<span class="sfx c-${x.kind}">${esc(factText(x))}</span>`).join('')}</a>`; }).join('')}</div>`;
   const main = ps.filter(p => !p.affected), aff = ps.filter(p => p.affected);
   // one screen, no page scroll: what it is about on top; the picture (or the step list) left; the code of the picked step right
-  const left = S.left === 'steps' ? 'steps' : 'map';
+  const left = ['steps', 'sys'].includes(S.left) ? S.left : 'map';
   $('#view').innerHTML = `${about(r)}
     <div class="fp show-${left}"><section class="lpane">
-      <div class="ltabs"><button class="ghost${left === 'map' ? ' on' : ''}" data-left="map">${diagramOf(r)?.kind === 'fix' ? 'What was wrong, and the fix' : 'How it works'}</button><button class="ghost${left === 'steps' ? ' on' : ''}" data-left="steps">Every step (${flat.length})</button></div>
+      <div class="ltabs"><button class="ghost${left === 'map' ? ' on' : ''}" data-left="map">${diagramOf(r)?.kind === 'fix' ? 'What was wrong, and the fix' : 'How it works'}</button><button class="ghost${left === 'steps' ? ' on' : ''}" data-left="steps">Every step (${flat.length})</button><button class="ghost${left === 'sys' ? ' on' : ''}" data-left="sys" title="The whole system around this change: who calls it, what it calls, what data it touches">System</button></div>
       <div class="lbody lmap">${diagramHtml(r)}</div>
+      <div class="lbody lsys"><div class="systool" id="systool"></div><div id="sys" class="diagram"></div></div>
       <nav class="lbody paths">
       ${main.length ? '' : '<div class="muted">No functions changed. See Files.</div>'}
       ${ps.map((p, pi) => p.affected ? '' : (p.task && p.task !== ps[pi - 1]?.task ? `<div class="taskh"><b>${esc(p.task.title)}</b>${p.task.why ? `<span class="muted">${esc(p.task.why)}</span>` : ''}</div>` : '') + pathHtml(p, pi)).join('')}
@@ -484,16 +485,17 @@ async function renderFlowPage(key) {
       ${rest.length ? `<a class="restf" href="#/files/">+ ${rest.length} other changed file${rest.length > 1 ? 's' : ''} (no functions: ${esc([...new Set(rest.map(f => (LAYER[f.layer] ?? LAYER.other)[1]))].join(', '))})</a>` : ''}
     </nav></section><section class="stepv" id="stepv"></section></div>`;
   $('#view').classList.add('flowv');
-  await Promise.all([left === 'map' && drawDiagram($('#dgm'), r), cur && renderStep(cur, flat)]);
+  await Promise.all([left === 'map' && drawDiagram($('#dgm'), r), left === 'sys' && drawSystem(), cur && renderStep(cur, flat)]);
   $('.paths .step.on')?.scrollIntoView({ block: 'nearest' });
 }
 // the left pane: the picture or every step. The picture is drawn when it is shown (it needs its real size)
 async function showLeft(which) {
   S.left = which; store.set('left', which);
   const fp = $('.fp'); if (!fp) return;
-  fp.classList.toggle('show-map', which === 'map'); fp.classList.toggle('show-steps', which === 'steps');
+  for (const k of ['map', 'steps', 'sys']) fp.classList.toggle('show-' + k, which === k);
   document.querySelectorAll('[data-left]').forEach(b => b.classList.toggle('on', b.dataset.left === which));
   if (which === 'map' && !$('#dgm svg')) await drawDiagram($('#dgm'), S.review);
+  if (which === 'sys' && !$('#sys svg')) await drawSystem();
   markDiagram();
   $('.paths .step.on')?.scrollIntoView({ block: 'nearest' });
 }
@@ -1108,3 +1110,62 @@ document.addEventListener('keydown', e => {
 });
 document.addEventListener('click', e => { const g = e.target.closest('[data-goto]'); if (g) gotoOpen(+g.dataset.goto); });
 document.addEventListener('click', e => { if (e.target.closest('[data-goto-open]')) openGoto(); });
+
+// ---------- System map: the whole repo around the change (or around a box you clicked): callers 2 up, callees 2 down, the routes that reach them and the data they touch.
+// Plain words (what it does, for anyone) or technical (Class.method, file:line, table and route names). Click a box to centre on it ----------
+const human = n => n.replace(/^Mock|DB$|Repository$|Service$|Resolver$/g, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim().toLowerCase().replace(/^./, c => c.toUpperCase());
+const clip = (t, n = 8) => { const w = String(t ?? '').split(/\s+/); return w.slice(0, n).join(' ') + (w.length > n ? '…' : ''); };
+const ROLE = f => /resolver|controller|route|handler/i.test(f) ? 'API' : /repositor|db|dao|model/i.test(f) ? 'data access' : /service/i.test(f) ? 'logic' : '';
+async function drawSystem() {
+  const el = $('#sys'), tool = $('#systool');
+  if (!el) return;
+  $('.fp')?.classList.toggle('sys-wide', !!S.sysWide);
+  const tech = S.sysMode === 'tech', focus = S.sysFocus && S.sysFocusWt === S.wt ? S.sysFocus : '';
+  const g = await api('/api/graph', { ...P(), focus, up: 2, down: 2 }, { quiet: true }).catch(e => ({ error: e.message }));
+  if (!$('#sys')) return;
+  const fu = focus && g.nodes?.find(n => n.id === focus);
+  tool.innerHTML = `<span class="seg"><button class="ghost${tech ? '' : ' on'}" data-sysmode="plain">Plain words</button><button class="ghost${tech ? ' on' : ''}" data-sysmode="tech">Technical</button></span><button class="ghost" data-syswide title="Use the whole width (hides the code)">${S.sysWide ? '⤡ Narrow' : '⤢ Wider'}</button>
+    <span class="muted">${fu ? `Around <b>${esc(tech ? fu.name : human(fu.name.split('.').pop()))}</b> · 2 up, 2 down · <a data-sysread="${esc(fu.id)}">read its code →</a> · <a data-sysfocus="">← back to the change</a>` : 'Around this change · 2 up (who calls it), 2 down (what it calls) · click a box to centre on it'}</span>`;
+  if (g.error || !g.nodes?.length) { el.innerHTML = `<div class="muted">${esc(g.error ?? 'No functions to draw.')}</div>`; return; }
+  const lines = ['flowchart TD'], clicks = {}, ids = new Map(), extra = new Map();
+  const nid = id => ids.get(id) ?? (ids.set(id, 's' + ids.size), ids.get(id));
+  const say1 = n => { const u = S.review.units[n.id]; const t = u ? say(u) : n.doc; return t ? clip(t.split(/(?<=\.)\s/)[0], 9) : ''; };
+  for (const n of g.nodes) {
+    const k = nid(n.id), cls = n.id === focus ? 'focus' : n.change === 'added' ? 'new' : n.change ? 'chg' : 'same';
+    const label = tech ? `${ML(n.name)}<br/><span class='dcode'>${ML(n.file)}:${n.line}</span>`
+      : `${ML(human(n.name.split('.').pop()))}${ROLE(n.file) ? `<br/><span class='dcode'>${ROLE(n.file)}</span>` : ''}${say1(n) ? `<br/><span class='dsay'>${ML(say1(n))}</span>` : ''}`;
+    lines.push(`${k}["${label}"]:::${cls}`); clicks[k] = n.id;
+    for (const f of uniqFacts(n.facts)) {
+      if (f.kind === 'route' || f.kind === 'trigger') {
+        // who calls this from outside: a client of the API, or an event
+        const client = 'C' + (f.kind === 'trigger' ? 'evt' : /graphql/i.test(f.target) ? 'gql' : 'http');
+        if (!extra.has(client)) { extra.set(client, 1); lines.push(`${client}(["${f.kind === 'trigger' ? (tech ? 'Event / job' : 'Something happens') : tech ? (/graphql/i.test(f.target) ? 'GraphQL client' : 'HTTP client') : 'App or website'}"]):::start`); }
+        const rk = 'R' + nid('r:' + f.target);
+        if (!extra.has(rk)) { extra.set(rk, 1); lines.push(`${rk}>"${ML(tech ? f.target : 'asks: ' + human(f.target.split(/\s+/).pop()))}"]:::screen`); lines.push(`${client} --> ${rk}`); }
+        lines.push(`${rk} --> ${k}`);
+      } else if (f.kind === 'db' || f.kind === 'http' || f.kind === 'publish') {
+        const dk = 'D' + nid(f.kind + ':' + f.target);
+        if (!extra.has(dk)) { extra.set(dk, 1); const t = ML(tech ? f.target : f.kind === 'db' ? human(f.target) + ' data' : human(f.target)); lines.push(f.kind === 'db' ? `${dk}[("${t}")]:::data` : f.kind === 'http' ? `${dk}>"${t}"]:::outside` : `${dk}[/"${t}"/]:::outside`); }
+        lines.push(`${k} -- ${f.kind === 'db' ? (f.op === 'write' ? 'writes' : 'reads') : f.kind === 'http' ? 'calls' : 'sends'} --> ${dk}`);
+      }
+    }
+  }
+  for (const [a, b] of g.edges) lines.push(`${nid(a)} --> ${nid(b)}`);
+  const src = [...new Set(lines)].join('\n') + DEFS + '\nclassDef focus fill:#3a2a10,stroke:#f0b429,stroke-width:3px,color:#fff4dc';
+  try { const { svg } = await mermaid.render('sy' + (++mmId), src); el.innerHTML = svg; }
+  catch (e) { el.innerHTML = `<pre class="err">${esc(e.message)}</pre>`; return; }
+  const vb = el.querySelector('svg')?.viewBox?.baseVal; if (vb?.width) el.querySelector('svg').style.minWidth = Math.round(Math.min(vb.width * 0.8, Math.max(el.clientWidth, vb.width * 0.45))) + 'px';
+  el.querySelectorAll('g.node').forEach(n => {
+    const m = /flowchart-(s\d+)-\d+$/.exec(n.id), id = m && clicks[m[1]];
+    if (!id) return;
+    n.classList.add('dlink'); 
+    n.addEventListener('click', () => { S.sysFocus = id; S.sysFocusWt = S.wt; drawSystem(); });
+  });
+}
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-syswide]')) { S.sysWide = !S.sysWide; $('.fp')?.classList.toggle('sys-wide', S.sysWide); return drawSystem(); }
+  const m = e.target.closest('[data-sysmode]'); if (m) { S.sysMode = m.dataset.sysmode; store.set('sysMode', S.sysMode); return drawSystem(); }
+  const rd = e.target.closest('[data-sysread]'); if (rd) return openUnit(rd.dataset.sysread);
+  const f = e.target.closest('[data-sysfocus]'); if (f) { S.sysFocus = ''; return drawSystem(); }
+});
+S.sysMode = store.get('sysMode', 'plain');

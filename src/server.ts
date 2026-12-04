@@ -51,7 +51,7 @@ async function getWorktrees(force = false) {
 
 // ---- review building ----
 interface Review {
-  sig: string; model: Record<string, unknown>; diff: Map<string, DiffFile>; files: Map<string, FileInfo>;
+  sig: string; model: Record<string, unknown>; diff: Map<string, DiffFile>; files: Map<string, FileInfo>; byId: Map<string, Unit>;
   skims: Map<string, { blocks: Block[]; unitRows: Record<string, [number, number]> }>;
   claudeReq: Parameters<typeof summarize>[1];
   unitKeys: Map<string, string>; flowKeys: Map<string, string>;
@@ -212,7 +212,7 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
     checks: { rulesFile: rules?.file, canFix: local },
     notes: notes ? { goal: notes.goal, decisions: notes.decisions ?? [], questions: notes.questions ?? [], stale } : notesError ? { error: notesError } : undefined,
   };
-  const review = { sig, model, diagramKey, diagramCode, diff, files, skims, claudeReq, run, local, rulesKey, rulesFile: rules?.file, rulesCode, rulesText: rules?.text, unitKeys: unitKey, flowKeys: new Map(flows.map(f => [f.id, flowKey(f)])) };
+  const review = { sig, model, byId, diagramKey, diagramCode, diff, files, skims, claudeReq, run, local, rulesKey, rulesFile: rules?.file, rulesCode, rulesText: rules?.text, unitKeys: unitKey, flowKeys: new Map(flows.map(f => [f.id, flowKey(f)])) };
   reviews.set(key, review);
   return review;
 }
@@ -346,6 +346,22 @@ createServer(async (req, res) => {
     if (url.pathname === '/api/file') {
       const v = fileView(r, wt, q.get('path') ?? '');
       return v ? send(res, 200, v) : send(res, 404, { error: 'file not in this change' });
+    }
+    if (url.pathname === '/api/graph') {
+      // the System map: the whole repo's call graph around the change (or around one function you clicked): who calls it, up to N levels, and what it calls, down to N
+      const focus = q.get('focus') ?? '', up = Math.min(4, Number(q.get('up') ?? 2)), down = Math.min(4, Number(q.get('down') ?? 2));
+      const callers = new Map<string, string[]>();
+      for (const u of r.byId.values()) for (const c of u.calls) (callers.get(c) ?? callers.set(c, []).get(c)!).push(u.id);
+      const seeds = focus && r.byId.has(focus) ? [focus] : [...r.byId.values()].filter(u => u.change && (u.kind === 'function' || u.kind === 'method')).map(u => u.id).slice(0, 40);
+      const keep = new Set(seeds);
+      const walk = (next: (id: string) => string[], depth: number) => {
+        let front = seeds;
+        for (let d = 0; d < depth && keep.size < 70; d++) { front = [...new Set(front.flatMap(next))].filter(id => r.byId.has(id) && !keep.has(id)); front.forEach(id => keep.add(id)); }
+      };
+      walk(id => callers.get(id) ?? [], up); walk(id => r.byId.get(id)?.calls ?? [], down);
+      const nodes = [...keep].map(id => { const u = r.byId.get(id)!; return { id, name: u.name, file: u.file, line: u.start, kind: u.kind, change: u.change, doc: u.doc?.slice(0, 160), facts: u.facts.filter(f => f.kind !== 'migration' && f.kind !== 'schema') }; });
+      const edges = nodes.flatMap(n => r.byId.get(n.id)!.calls.filter(c => keep.has(c) && c !== n.id).map(c => [n.id, c]));
+      return send(res, 200, { focus: focus && r.byId.has(focus) ? focus : '', seeds, nodes, edges });
     }
     if (url.pathname === '/api/goto') {
       // Ctrl+P: any function, file or DB table in the whole repo, not only the change. A table lists every function that touches it

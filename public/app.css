@@ -549,3 +549,7 @@ body.loading::before { opacity: 1; animation: loadbar 1s linear infinite; }
 .ln:hover .linttag, .ln:hover .fxtag { opacity: .25; }
 .paths { align-content: start; }
 .flowv .stepnav { position: static; }
+.fp.show-sys .lsys { display: flex; }
+.fp.show-sys .lmap, .fp.show-sys .paths, .fp:not(.show-sys) .lsys { display: none !important; }
+.fp.show-sys .lsys { flex-direction: column !important; } .systool { flex: none; }
+.flowv .fp.show-sys.sys-wide { grid-template-columns: 1fr; } .fp.show-sys.sys-wide #stepv { display: none; }
