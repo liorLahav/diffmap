@@ -63,6 +63,8 @@ export async function scanWorktrees(roots: string[]): Promise<Worktree[]> {
 /** spec: '' = auto (merge-base with main/master + working tree), 'ref' = merge-base with ref + working tree, 'a..b' = commit range */
 export async function resolveBase(wt: string, spec: string): Promise<Base> {
   spec = spec.trim();
+  // a spec that starts with "-" (or has a part that does) would reach git as an option, e.g. --output=FILE writes a file
+  if (/(^|\.\.\.?)-/.test(spec) || /[\0\r\n]/.test(spec)) throw Object.assign(new Error('invalid compare spec'), { code: 400 });
   // pr:N = the pull request as GitHub shows it: merge-base(base branch, PR head)..PR head (refs fetched by github.ts)
   const pr = /^pr:(\d+)$/.exec(spec);
   if (pr) {
@@ -72,7 +74,8 @@ export async function resolveBase(wt: string, spec: string): Promise<Base> {
   }
   if (spec.includes('..')) {
     const [a, b] = spec.split(/\.{2,3}/);
-    return { from: (await git(wt, ['rev-parse', a])).trim(), to: (await git(wt, ['rev-parse', b || 'HEAD'])).trim(), label: spec };
+    const rev = (r: string) => git(wt, ['rev-parse', '--verify', '--end-of-options', r]).then(s => s.trim(), () => { throw Object.assign(new Error(`unknown revision "${r}"`), { code: 400 }); });
+    return { from: await rev(a || 'HEAD'), to: await rev(b || 'HEAD'), label: spec };
   }
   let ref = spec;
   if (!ref) {
@@ -108,7 +111,8 @@ export async function collectDiff(wt: string, base: Base): Promise<Map<string, D
   for (const line of numstat.split('\n')) {
     const m = /^(\S+)\t(\S+)\t(.+)$/.exec(line.trimEnd());
     if (!m) continue;
-    files.set(m[3], { path: m[3], status: 'M', add: +m[1] || 0, del: +m[2] || 0, binary: m[1] === '-' });
+    const p = unquote(m[3]);
+    files.set(p, { path: p, status: 'M', add: +m[1] || 0, del: +m[2] || 0, binary: m[1] === '-' });
   }
   for (const [path, f] of parseUnified(unified)) {
     const cur = files.get(path) ?? { path, status: 'M', add: 0, del: 0 };
@@ -132,11 +136,19 @@ export async function collectDiff(wt: string, base: Base): Promise<Map<string, D
   return files;
 }
 
+/** git prints paths with ", \, tab or newline as "C-style quoted"; paths with spaces get a trailing tab in ---/+++ lines */
+export function unquote(s: string): string {
+  if (!s.startsWith('"')) return s.replace(/\t$/, '');
+  const m = /^"((?:[^"\\]|\\.)*)"/.exec(s);
+  const map: Record<string, string> = { t: '\t', n: '\n', r: '\r', '"': '"', '\\': '\\', a: '\x07', b: '\b', f: '\f', v: '\v' };
+  return (m ? m[1] : s.slice(1, -1)).replace(/\\([0-7]{3}|.)/g, (_, c: string) => (/^[0-7]{3}$/.test(c) ? String.fromCharCode(parseInt(c, 8)) : map[c] ?? c));
+}
+
 export function parseUnified(text: string): Map<string, { status: 'A' | 'M' | 'D'; rows: Row[] }> {
   const out = new Map<string, { status: 'A' | 'M' | 'D'; rows: Row[] }>();
   let cur: { status: 'A' | 'M' | 'D'; rows: Row[]; path: string; hunk: boolean } | undefined;
   let o = 0, n = 0;
-  const unq = (s: string) => (s.startsWith('"') ? s.slice(1, -1) : s);
+  const unq = unquote;
   for (const raw of text.split('\n')) {
     const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
     if (line.startsWith('diff --git ')) { cur = { status: 'M', rows: [], path: '', hunk: false }; continue; }

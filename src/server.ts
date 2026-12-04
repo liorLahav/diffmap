@@ -45,7 +45,9 @@ const parsed = new Map<string, { key: string; info: FileInfo }>();
 function parseCached(cacheKey: string, version: string, path: string, text: () => string): FileInfo {
   const hit = parsed.get(cacheKey);
   if (hit?.key === version) return hit.info;
-  const info = parseFile(path, text());
+  let info: FileInfo;
+  // one file ts-morph cannot handle (minified bundle, 3000 nested parens: stack overflow) must not fail the whole review
+  try { info = parseFile(path, text()); } catch { info = { path, units: [], isMigration: false, imports: new Map(), classes: new Map() }; }
   parsed.set(cacheKey, { key: version, info });
   return info;
 }
@@ -54,7 +56,27 @@ function readNotes(wt: string): { notes?: Notes; mtime: number; error?: string }
   const p = join(wt, '.diffmap', 'notes.json');
   let mtime = 0;
   try { mtime = statSync(p).mtimeMs; } catch { return { mtime }; }
-  try { return { notes: JSON.parse(readFileSync(p, 'utf8')), mtime }; } catch (e) { return { mtime, error: (e as Error).message }; }
+  try { return { notes: cleanNotes(JSON.parse(readFileSync(p, 'utf8'))), mtime }; } catch (e) { return { mtime, error: (e as Error).message }; }
+}
+// notes.json is written by an LLM: wrong types ("tasks": "x", null entries) must not crash the review or the UI
+function cleanNotes(raw: unknown): Notes | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const n = raw as Record<string, unknown>;
+  const str = (x: unknown) => (typeof x === 'string' ? x : undefined);
+  const strs = (x: unknown) => (Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string') : []);
+  const obj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+  const own = Object.create(null) as Record<string, string>;
+  if (obj(n.units)) for (const [k, v] of Object.entries(n.units)) if (typeof v === 'string') own[k] = v;
+  return {
+    goal: str(n.goal),
+    tasks: (Array.isArray(n.tasks) ? n.tasks : []).filter(obj).map((t, i) => ({
+      id: str(t.id), title: str(t.title) ?? `Task ${i + 1}`, why: str(t.why), summary: str(t.summary), how: str(t.how), risks: strs(t.risks),
+      asked: typeof t.asked === 'boolean' ? t.asked : undefined, files: strs(t.files), units: strs(t.units),
+    })),
+    units: own,
+    decisions: (Array.isArray(n.decisions) ? n.decisions : []).filter(obj).map(d => ({ chose: str(d.chose) ?? '', instead: str(d.instead), why: str(d.why), file: str(d.file) })),
+    questions: strs(n.questions),
+  };
 }
 const liveSig = async (wt: string, base: Awaited<ReturnType<typeof resolveBase>>) => (await signature(wt, base)) + ':' + readNotes(wt).mtime;
 const newText = (rows: Row[]) => rows.filter(r => r.t !== '-').map(r => r.s).join('\n');
@@ -85,6 +107,8 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
   for (const d of diff.values()) {
     if (!d.rows || d.status === 'D' || !analyzable(d.path)) continue;
     const text = newText(d.rows);
+    // same cap as unchanged files: ts-morph is synchronous, a 3 MB file froze the whole server for minutes
+    if (text.length > 400_000) continue;
     const info = parseCached(join(wt, d.path), sha1(text), d.path, () => text);
     markChanges(info, d.rows);
     files.set(d.path, info);
@@ -226,6 +250,10 @@ createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://x');
   const q = url.searchParams;
   try {
+    // local tool: refuse DNS-rebinding (foreign Host) and cross-site requests (foreign Origin), e.g. a web page POSTing to /api/chat or /api/roots
+    const local = (h?: string) => !h || /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(h);
+    const origin = req.headers.origin ? (() => { try { return new URL(req.headers.origin!).host; } catch { return 'bad'; } })() : undefined;
+    if (!local(req.headers.host) || !local(origin)) return send(res, 403, { error: 'forbidden host/origin' });
     if (url.pathname === '/') return serveStatic(res, join(ROOT, 'public'), 'index.html');
     if (url.pathname.startsWith('/vs/')) return serveStatic(res, join(ROOT, 'node_modules/monaco-editor/min/vs'), url.pathname.slice(4));
     if (url.pathname === '/mermaid.min.js') return serveStatic(res, join(ROOT, 'node_modules/mermaid/dist'), 'mermaid.min.js');
@@ -302,7 +330,8 @@ Question: ${message}`;
     send(res, 404, { error: 'not found' });
   } catch (e) {
     const err = e as Error & { code?: number };
-    send(res, typeof err.code === 'number' ? err.code : 500, { error: err.message });
+    // err.code is also a child process exit code (1, 128…): only 4xx/5xx are valid here, anything else made writeHead throw and crash the server
+    send(res, typeof err.code === 'number' && err.code >= 400 && err.code < 600 ? err.code : 500, { error: err.message });
   }
 }).listen(PORT, '127.0.0.1', () => {
   const link = `http://localhost:${PORT}`;

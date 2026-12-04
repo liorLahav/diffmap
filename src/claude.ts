@@ -124,6 +124,8 @@ ${code}`;
 
 /** Chat about code. Runs Claude Code in the worktree, read-only, and keeps the conversation with --resume. */
 export async function chat(cwd: string, message: string, session?: string): Promise<{ answer: string; session?: string }> {
+  // session goes to a shell on Windows (spawn shell:true): anything but an id would be command injection
+  if (session !== undefined && !/^[\w-]{1,100}$/.test(String(session))) throw Object.assign(new Error('bad session id'), { code: 400 });
   const r = await askFull(session ? message : `You help a developer understand code in this repository. They did not write it.
 Answer the question. Read files in the repo when you need to. Do not change any file.
 Point to code as path:line. Keep answers short. ${STE}
