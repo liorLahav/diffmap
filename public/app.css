@@ -511,3 +511,8 @@ body.ctrl .code :is(.fxtag, .linttag) { display: none; }
 .sidetabs { display: flex; gap: 4px; padding: 8px 10px 4px; border-bottom: 1px solid var(--line); }
 .sidetabs a { flex: 1; text-align: center; padding: 5px 0; border-radius: 6px; cursor: pointer; color: var(--muted); font-weight: 600; }
 .sidetabs a.on { background: var(--panel); color: var(--bright); }
+/* top loading bar */
+body::before { content: ''; position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 1000; pointer-events: none; opacity: 0; transition: opacity .2s;
+  background: linear-gradient(90deg, transparent, var(--accent, #4a9eff), transparent) 0 0 / 40% 100% no-repeat; }
+body.loading::before { opacity: 1; animation: loadbar 1s linear infinite; }
+@keyframes loadbar { from { background-position: -100% 0; } to { background-position: 200% 0; } }

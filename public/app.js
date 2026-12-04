@@ -12,13 +12,21 @@ const S = {
 const U = id => S.review?.units[id];
 const say = u => u.note || u.ai || u.summary;
 const sayMark = u => u.note ? '<span class="ai" title="from the session notes">✎</span>' : u.ai ? '<span class="ai" title="written by Claude">✦</span>' : '';
+// top loading bar: on while a request you started runs (background polls pass {quiet: true} or are listed here)
+const QUIET = /^\/api\/(sig|triage|worktrees|prs)$/;
+let loading = 0, barT;
+const bar = d => { loading += d; clearTimeout(barT); barT = setTimeout(() => document.body.classList.toggle('loading', loading > 0), loading > 0 ? 150 : 0); };
 const api = async (path, params = {}, opts) => {
   const u = new URL(path, location.origin);
   for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v ?? '');
-  const r = await fetch(u, opts);
-  const j = await r.json();
-  if (!r.ok) throw new Error(j.error || r.statusText);
-  return j;
+  const show = !opts?.quiet && !QUIET.test(u.pathname);
+  if (show) bar(1);
+  try {
+    const r = await fetch(u, opts);
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    return j;
+  } finally { if (show) bar(-1); }
 };
 const P = () => ({ wt: S.wt, base: S.base });
 
@@ -52,12 +60,12 @@ async function loadWorktrees(force) {
   } catch (e) { $('#wts').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
 
-async function loadReview() {
+async function loadReview(quiet) {
   if (!S.wt) { $('#view').innerHTML = '<div class="empty">No git repos found. Add a folder on the left.</div>'; return; }
   S.base = S.pr?.wt === S.wt ? 'pr:' + S.pr.n : store.get('base:' + S.wt, '');
   renderTop();
   try {
-    const r = await api('/api/review', P());
+    const r = await api('/api/review', P(), quiet ? { quiet } : undefined);
     if (S.review?.sig !== r.sig) { S.files.clear(); if (S.sig) S.lastSigChange = Date.now(); }
     S.review = r; S.sig = r.sig; S.cv = r.claude.version;
     if (S.wts.length) renderSide(); // the open change's triage line counts from the loaded review
@@ -95,7 +103,7 @@ setInterval(async () => {
     const s = await api('/api/sig', P());
     if (s.sig !== S.sig || s.claude.version !== S.cv) {
       const live = $('#live'); if (live) { live.classList.add('flash'); setTimeout(() => live.classList.remove('flash'), 600); }
-      await loadReview();
+      await loadReview(true);
     } else maybeAutoSummarize();
   } catch { /* server restarting */ }
 }, 3000);
