@@ -329,3 +329,10 @@ details.more summary { cursor: pointer; color: #9cdcfe; font-size: 12px; margin:
 .groupby, .orderbar { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin: 0 0 8px; }
 .groupby button, .orderbar button { padding: 1px 10px; font-size: 12px; }
 .groupby button.on, .orderbar button.on { background: var(--accent); color: #fff; }
+/* slim dark scrollbars everywhere (the default ones are wide and white) */
+* { scrollbar-width: thin; scrollbar-color: #4a4a4a transparent; }
+*:hover { scrollbar-color: #5f5f5f transparent; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { background: #4a4a4a; border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: #6a6a6a; }
