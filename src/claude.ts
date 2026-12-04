@@ -96,6 +96,7 @@ export function summarize(jobKey: string, req: Request) {
 }
 
 /** A plain-words diagram of how the changed code works; for a fix, the old path and the new path in one picture. One call per change, cached. */
+export const diagramDone = { version: 0 }; // bumps when a diagram lands or fails, so the page refreshes
 const diagramJobs = new Map<string, { state: 'running' | 'error'; error?: string }>();
 export const diagramJob = (key: string) => cache.diagrams?.[key] ? { state: 'done' as const } : diagramJobs.get(key) ?? { state: 'idle' as const };
 export function drawDiagram(key: string, code: string) {
@@ -130,7 +131,8 @@ ${code}`;
     (cache.diagrams ??= {})[key] = { kind: str(j.kind), summary: str(j.summary), before: str(j.before), nodes, edges };
     save();
     diagramJobs.delete(key);
-  }).catch(e => diagramJobs.set(key, { state: 'error', error: String(e.message ?? e) }));
+    diagramDone.version++;
+  }).catch(e => { diagramJobs.set(key, { state: 'error', error: String(e.message ?? e) }); diagramDone.version++; });
 }
 
 const STE = `Write in ASD-STE100 Simplified Technical English: max 20 words per sentence, one idea per sentence, active voice, present tense, simple common words, no filler.`;

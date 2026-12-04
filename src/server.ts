@@ -10,7 +10,7 @@ import { scanWorktrees, resolveBase, signature, collectDiff, listSource, NOISE }
 import type { Worktree, DiffFile } from './git.ts';
 import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, layerOf, isCode, isTest } from './analyze.ts';
 import type { FileInfo, Flow, Row, Block } from './analyze.ts';
-import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat, checkRules, rulesJob, fixFinding, fixJob, drawDiagram, diagramJob } from './claude.ts';
+import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat, checkRules, rulesJob, fixFinding, fixJob, drawDiagram, diagramJob, diagramDone } from './claude.ts';
 import { checksFor, checks as checksState, rulesOf } from './checks.ts';
 import type { CheckRun } from './checks.ts';
 import { buildTasks } from './tasks.ts';
@@ -199,7 +199,7 @@ function withClaude(key: string, r: Review) {
   const missing = (r.diagramKey && !cache.diagrams?.[r.diagramKey] ? 1 : 0) + r.claudeReq.units.filter(u => !cache.units[u.key]).length + r.claudeReq.flows.filter(f => !cache.flows[f.key]).length
     + (cache.headlines[r.claudeReq.headlineKey] ? 0 : 1);
   const checks = { ...(m as unknown as { checks: object }).checks, state: r.run.state, tools: r.run.tools, uses: r.run.uses, findings: r.run.findings.map(f => withCode(r, f)), fixing: fixJob(r.model.wt as string), rules: r.rulesKey ? cache.rules?.[r.rulesKey]?.map(f => withCode(r, f)) : undefined, rulesState: r.rulesKey ? rulesJob(r.rulesKey) : undefined };
-  return { ...m, ...d, checks, claude: { ...job, version: job.version * 1000 + checksState.version, enabled: claudeEnabled, missing } };
+  return { ...m, ...d, checks, claude: { ...job, version: job.version * 1000 + checksState.version + diagramDone.version * 1_000_000, enabled: claudeEnabled, missing } };
 }
 
 /** a finding plus the code around it (diff rows: 2 before, 2 after, removed lines too), so the list can show where and why */
@@ -288,7 +288,7 @@ createServer(async (req, res) => {
     }
     if (url.pathname === '/api/sig') {
       const base = await resolveBase(wt, baseSpec);
-      return send(res, 200, { sig: await liveSig(wt, base), claude: { ...jobOf(key), version: jobOf(key).version * 1000 + checksState.version } });
+      return send(res, 200, { sig: await liveSig(wt, base), claude: { ...jobOf(key), version: jobOf(key).version * 1000 + checksState.version + diagramDone.version * 1_000_000 } });
     }
     const r = await buildReview(wt, baseSpec);
     if (url.pathname === '/api/review') return send(res, 200, withClaude(key, r));
