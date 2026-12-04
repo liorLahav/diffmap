@@ -476,7 +476,7 @@ async function codeHtml(rows, lang, effects, shorts, path, snipLint) {
   // all-new code: green everywhere is noise, so only the gutter stays green and colour is left for meaning
   const allNew = rows.every(r => r.t === '+');
   const ch = rows.filter(r => r.t !== ' ' && r.i != null);
-  const bar = path && !snipLint ? `<div class="codebar"><span class="muted pshint">Hover a line: pseudo-code</span>${ch.length ? `<button class="ghost" data-explain>${ch.some(r => S.en.has(path + ':' + r.i)) ? 'English shown' : 'Explain each line in English'}</button>` : ''}<button class="ghost" data-ask>Ask Claude about this</button></div>` : '';
+  const bar = path && !snipLint ? `<div class="codebar"><span class="muted pshint">Hover a line: pseudo-code · Ctrl+click a name: go to it</span>${ch.length ? `<button class="ghost" data-explain>${ch.some(r => S.en.has(path + ':' + r.i)) ? 'English shown' : 'Explain each line in English'}</button>` : ''}<button class="ghost" data-ask>Ask Claude about this</button></div>` : '';
   return `<div class="code${allNew ? ' allnew' : ''}" data-path="${esc(path ?? '')}">${bar}${rows.map((r, i) => {
     const fx = effectOf(r, effects);
     let lt = r.t !== '-' && r.n ? (snipLint ?? S.lint.get(path))?.[r.n]?.filter(x => !isIgnored({ ...x, path })) : null;
@@ -687,7 +687,7 @@ async function loadPseudo(code) {
 }
 function showPseudo(ln) {
   const code = ln.closest('.code'), t = PSEUDO.get(code.dataset.path + ':' + ln.dataset.i), src = ln.querySelector('.src');
-  if (!t || !src || src.dataset.code != null) return;
+  if (!t || !src || src.dataset.code != null || document.body.classList.contains('ctrl')) return;
   src.dataset.code = src.innerHTML;
   const indent = /^\s*/.exec(src.textContent)[0];
   src.innerHTML = `${indent}<span class="pseudo">${esc(t)}</span>`;
@@ -831,6 +831,34 @@ document.addEventListener('selectionchange', () => {
   }, 200);
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#chat.on')) closeChat(); });
+
+// ---------- Ctrl/Cmd+click a name: go to where it is defined (its step when the Flow has one) ----------
+const setCtrl = on => { document.body.classList.toggle('ctrl', on); if (on) hidePseudo(S.hoverLn); };
+addEventListener('keydown', e => (e.key === 'Control' || e.key === 'Meta') && setCtrl(true));
+addEventListener('keyup', e => (e.key === 'Control' || e.key === 'Meta') && setCtrl(false));
+addEventListener('blur', () => setCtrl(false));
+addEventListener('mousemove', e => { const on = e.ctrlKey || e.metaKey; if (on !== document.body.classList.contains('ctrl')) setCtrl(on); });
+function note(text) {
+  const n = Object.assign(document.createElement('div'), { className: 'toast', textContent: text });
+  document.body.append(n); setTimeout(() => n.remove(), 2500);
+}
+document.addEventListener('click', async e => {
+  const src = (e.ctrlKey || e.metaKey) && e.target.closest?.('.code .ln[data-i]')?.querySelector('.src');
+  if (!src) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  setCtrl(true); // pseudo-code may cover the line: put the real code back before reading the word under the cursor
+  const c = document.caretRangeFromPoint(e.clientX, e.clientY);
+  if (!c || !src.contains(c.startContainer)) return;
+  const pre = document.createRange(); pre.setStart(src, 0); pre.setEnd(c.startContainer, c.startOffset);
+  const s = src.textContent, i = pre.toString().length, head = /[\w$]*$/.exec(s.slice(0, i))[0];
+  const name = head + /^[\w$]*/.exec(s.slice(i))[0];
+  if (!/^[A-Za-z_$][\w$]*$/.test(name)) return;
+  const of = /([\w$]+)\s*\??\.\s*$/.exec(s.slice(0, i - head.length))?.[1] ?? ''; // usersService in usersService.update
+  const d = await api('/api/def', { ...P(), name, of, from: src.closest('.code').dataset.path });
+  if (d.error) return note(d.error);
+  const x = $('#stepv') && flatSteps().find(st => st.id === d.id);
+  x ? selectStep(`${x.pi}.${x.si}`) : goFile(d.file, d.line);
+}, true);
 
 // ---------- events ----------
 document.addEventListener('click', async e => {

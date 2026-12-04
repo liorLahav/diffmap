@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { scanWorktrees, resolveBase, signature, collectDiff, listSource, NOISE } from './git.ts';
 import type { Worktree, DiffFile } from './git.ts';
 import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, layerOf, isCode, isTest } from './analyze.ts';
-import type { FileInfo, Flow, Row, Block } from './analyze.ts';
+import type { FileInfo, Flow, Row, Block, Unit } from './analyze.ts';
 import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat, checkRules, rulesJob, fixFinding, fixJob, drawDiagram, diagramJob, diagramDone } from './claude.ts';
 import { checksFor, checks as checksState, rulesOf } from './checks.ts';
 import type { CheckRun } from './checks.ts';
@@ -295,6 +295,19 @@ createServer(async (req, res) => {
     if (url.pathname === '/api/file') {
       const v = fileView(r, wt, q.get('path') ?? '');
       return v ? send(res, 200, v) : send(res, 404, { error: 'file not in this change' });
+    }
+    if (url.pathname === '/api/def') {
+      // Ctrl+click: where a name is defined. ponytail: matched by name over the parsed repo, not a type checker; ranks this file, then the file it imports from
+      const name = q.get('name') ?? '', from = q.get('from') ?? '', of = q.get('of') ?? '';
+      const cls = of && of !== 'this' ? of[0].toUpperCase() + of.slice(1) : '';
+      const spec = r.files.get(from)?.imports.get(name)?.replace(/^[./]+/, '').replace(/\.[jt]sx?$/, '');
+      const units = [...r.files.values()].flatMap(f => f.units).filter(u => u.kind !== 'imports');
+      const find = (n: string) => units.filter(u => u.name === n || u.name.endsWith('.' + n));
+      // an injected field (this.usersService) has no unit of its own: its class does (UsersService)
+      const all = find(name).length ? find(name) : find(name[0].toUpperCase() + name.slice(1));
+      const rank = (u: Unit) => (cls && u.name === `${cls}.${name}` ? 0 : u.file === from ? 1 : spec && u.file.replace(/\.[jt]sx?$/, '').endsWith(spec) ? 2 : 3);
+      const u = all.sort((a, b) => rank(a) - rank(b))[0];
+      return send(res, 200, u ? { id: u.id, file: u.file, line: u.start } : { error: `No definition of ${name} found in this repo.` });
     }
     if (url.pathname === '/api/lines' && req.method === 'POST') {
       // English for each changed line in rows [from, to] of a file
