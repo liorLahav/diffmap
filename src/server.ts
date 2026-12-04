@@ -12,6 +12,7 @@ import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKi
 import type { FileInfo, Flow, Row, Block } from './analyze.ts';
 import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat } from './claude.ts';
 import { buildTasks } from './tasks.ts';
+import { slugOf, listPRs, prInfo, fetchPR } from './github.ts';
 import type { Notes } from './tasks.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -123,7 +124,11 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
     path: d.path, status: d.status, add: d.add, del: d.del, binary: !!d.binary, loaded: !!d.rows,
     kind: fileKind(d.path, files.get(d.path)),
   }));
-  const { notes, mtime: notesAt, error: notesError } = readNotes(wt);
+  const prN = /^pr:(\d+)$/.exec(baseSpec.trim())?.[1];
+  const slug = prN ? await slugOf(wt) : undefined;
+  const pr = slug ? await prInfo(slug, +prN!).catch(() => undefined) : undefined;
+  // a PR is not the working tree: session notes describe local work, so skip them
+  const { notes, mtime: notesAt, error: notesError } = prN ? { notes: undefined, mtime: 0, error: undefined } : readNotes(wt);
   for (const [id, line] of Object.entries(notes?.units ?? {})) if (units[id]) (units[id] as { note?: string }).note = line;
   const tasks = buildTasks(files, [...diff.keys()].filter(p => !NOISE.test(p)), flows, byId, notes);
   // notes are stale when a changed file was edited after they were written
@@ -133,7 +138,7 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
     stats: { files: fileList.length, add: fileList.reduce((s, f) => s + f.add, 0), del: fileList.reduce((s, f) => s + f.del, 0) },
     headline: cache.headlines[sig.split(':')[0]],
     flows: flows.map(f => ({ ...f, ai: cache.flows[flowKey(f)], risk: cache.risks?.[flowKey(f)] })),
-    units, files: fileList, tasks,
+    units, files: fileList, tasks, pr,
     notes: notes ? { goal: notes.goal, decisions: notes.decisions ?? [], questions: notes.questions ?? [], stale } : notesError ? { error: notesError } : undefined,
   };
   const review = { sig, model, diff, files, skims, claudeReq, unitKeys: unitKey, flowKeys: new Map(flows.map(f => [f.id, flowKey(f)])) };
@@ -214,6 +219,16 @@ createServer(async (req, res) => {
     const wt = await knownWt(q.get('wt'));
     const baseSpec = q.get('base') ?? '';
     const key = wt + '|' + baseSpec;
+    if (url.pathname === '/api/prs') {
+      const slug = await slugOf(wt);
+      if (!slug) return send(res, 200, { prs: [] });
+      try { return send(res, 200, { slug, prs: await listPRs(slug) }); } catch (e) { return send(res, 200, { slug, prs: [], error: (e as Error).message }); }
+    }
+    if (url.pathname === '/api/pr/open' && req.method === 'POST') {
+      const slug = await slugOf(wt);
+      if (!slug) return send(res, 400, { error: 'origin is not a GitHub repo' });
+      return send(res, 200, { pr: await fetchPR(wt, slug, Number(q.get('n'))) });
+    }
     if (url.pathname === '/api/sig') {
       const base = await resolveBase(wt, baseSpec);
       return send(res, 200, { sig: await liveSig(wt, base), claude: jobOf(key) });

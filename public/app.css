@@ -255,3 +255,14 @@ pre.err { color: var(--delm); white-space: pre-wrap; font-size: 11px; }
 #chatform textarea { flex: 1; resize: none; background: #3c3c3c; border: 1px solid #3c3c3c; color: var(--text); padding: 6px 8px; border-radius: 4px; font: inherit; }
 #chatform textarea:focus { outline: 1px solid var(--accent); }
 #askSel { position: fixed; z-index: 30; padding: 5px 12px; border-radius: 6px; font-size: 12.5px; box-shadow: 0 4px 14px #0008; }
+.wt.pr .br { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; }
+.wt.pr .prn { color: #3fb950; margin-right: 6px; font-family: var(--mono); font-size: 11.5px; }
+.wt.pr.loading { opacity: .5; pointer-events: none; }
+.prerr { padding: 2px 14px 4px 22px; font-size: 11px; color: #cca700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prbox { margin: 4px 0 14px; max-width: 780px; }
+.prmeta { font-size: 12.5px; color: var(--muted); }
+.prmeta .prn, .prissue { color: #3fb950; font-family: var(--mono); }
+.prissue { font-size: 13px; margin: 2px 0; }
+.prbody { font-size: 14px; line-height: 1.55; background: #232324; border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; max-height: 320px; overflow: auto; }
+.prbody p { margin: 0 0 8px; }
+.prbody pre { background: var(--bg); padding: 6px 8px; border-radius: 4px; overflow: auto; font: 12px/1.45 var(--mono); }

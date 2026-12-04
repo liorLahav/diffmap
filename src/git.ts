@@ -15,7 +15,7 @@ export function git(cwd: string, args: string[]): Promise<string> {
     execFile('git', ['-c', 'core.quotepath=off', ...args], { cwd, maxBuffer: 1 << 30, windowsHide: true },
       (e, out) => (e ? rej(e) : res(out))));
 }
-const tryGit = (cwd: string, args: string[]) => git(cwd, args).catch(() => '');
+export const tryGit = (cwd: string, args: string[]) => git(cwd, args).catch(() => '');
 const sha1 = (s: string) => createHash('sha1').update(s).digest('hex');
 
 export interface Worktree { path: string; repo: string; branch: string; changes: number; ahead: number }
@@ -63,6 +63,13 @@ export async function scanWorktrees(roots: string[]): Promise<Worktree[]> {
 /** spec: '' = auto (merge-base with main/master + working tree), 'ref' = merge-base with ref + working tree, 'a..b' = commit range */
 export async function resolveBase(wt: string, spec: string): Promise<Base> {
   spec = spec.trim();
+  // pr:N = the pull request as GitHub shows it: merge-base(base branch, PR head)..PR head (refs fetched by github.ts)
+  const pr = /^pr:(\d+)$/.exec(spec);
+  if (pr) {
+    const head = (await git(wt, ['rev-parse', `refs/diffmap/pr/${pr[1]}`]).catch(() => { throw Object.assign(new Error(`PR #${pr[1]} is not fetched yet`), { code: 400 }); })).trim();
+    const from = (await tryGit(wt, ['merge-base', `refs/diffmap/pr/${pr[1]}-base`, head])).trim() || EMPTY_TREE;
+    return { from, to: head, label: `pull request #${pr[1]}` };
+  }
   if (spec.includes('..')) {
     const [a, b] = spec.split(/\.{2,3}/);
     return { from: (await git(wt, ['rev-parse', a])).trim(), to: (await git(wt, ['rev-parse', b || 'HEAD'])).trim(), label: spec };

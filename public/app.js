@@ -6,7 +6,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('dm:' + k, JSON.stringify(v)); } catch { /* private mode */ } },
 };
 const S = {
-  en: new Map(), chat: null, wts: [], roots: [], wt: store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
+  en: new Map(), chat: null, pr: store.get('pr', null), prs: {}, wts: [], roots: [], wt: store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
   sig: null, cv: -1, lastSigChange: 0, auto: store.get('auto', true), short: store.get('short', true), autoFired: null, fileMode: 'skim', filter: '',
 };
 const U = id => S.review?.units[id];
@@ -56,7 +56,7 @@ async function loadWorktrees(force) {
 
 async function loadReview() {
   if (!S.wt) { $('#view').innerHTML = '<div class="empty">No git repos found. Add a folder on the left.</div>'; return; }
-  S.base = store.get('base:' + S.wt, '');
+  S.base = S.pr?.wt === S.wt ? 'pr:' + S.pr.n : store.get('base:' + S.wt, '');
   renderTop();
   try {
     const r = await api('/api/review', P());
@@ -103,18 +103,38 @@ setInterval(async () => {
 setInterval(() => loadWorktrees(), 15000);
 
 // ---------- sidebar ----------
+// open pull requests of each repo, under its worktrees (read-only, from GitHub)
+function prItems(repo, wt) {
+  const p = S.prs[repo];
+  if (!p) return '';
+  if (p.error) return `<div class="prerr" title="${esc(p.error)}">PRs: ${esc(p.error.slice(0, 60))}</div>`;
+  return (p.prs ?? []).map(x => `<div class="wt pr ${S.pr?.wt === wt && S.pr.n === x.number && S.wt === wt ? 'on' : ''}" data-pr="${x.number}" data-prwt="${esc(wt)}" title="${esc(x.title)} — ${esc(x.author)}">
+    <span class="br"><span class="prn">#${x.number}</span>${x.draft ? '<span class="muted">draft</span> ' : ''}${esc(x.title)}</span><div class="p">${esc(x.author)} · ${esc(x.head)} → ${esc(x.base)}</div></div>`).join('');
+}
+async function openPR(wt, n, el) {
+  if (el) el.classList.add('loading');
+  try { await api('/api/pr/open?' + new URLSearchParams({ wt, n }), {}, { method: 'POST' }); }
+  catch (e) { if (el) el.classList.remove('loading'); return alert('Could not fetch the pull request: ' + e.message); }
+  S.wt = wt; S.pr = { wt, n }; store.set('pr', S.pr); store.set('wt', wt);
+  S.review = null; S.sig = null; S.lastSigChange = 0; renderSide(); go('#/'); loadReview();
+}
 function renderSide() {
-  const item = w => `<div class="wt ${w.path === S.wt ? 'on' : ''}" data-wt="${esc(w.path)}" title="${esc(w.path)}">
+  const item = w => `<div class="wt ${w.path === S.wt && !S.pr ? 'on' : ''}" data-wt="${esc(w.path)}" title="${esc(w.path)}">
       ${w.changes ? `<span class="badge" title="uncommitted files">${w.changes}</span>` : ''}${w.ahead ? `<span class="badge up" title="commits not on main">${w.ahead}↑</span>` : ''}
       <span class="br">${esc(w.branch)}</span><div class="p">${esc(w.path)}</div></div>`;
-  const group = list => {
+  for (const w of S.wts) if (!S.prs[w.repo]) {
+    S.prs[w.repo] = { loading: true };
+    api('/api/prs', { wt: w.path }).then(r => { S.prs[w.repo] = r; if (r.prs?.length || r.error) renderSide(); }).catch(() => { S.prs[w.repo] = { prs: [] }; });
+  }
+  const group = (list, prs) => {
     const by = {};
     list.forEach(w => (by[w.repo] ??= []).push(w));
-    return Object.entries(by).map(([repo, ws]) => `<div class="repo">${esc(repo)}</div>${ws.map(item).join('')}`).join('');
+    return Object.entries(by).map(([repo, ws]) => `<div class="repo">${esc(repo)}</div>${ws.map(item).join('')}${prs ? prItems(repo, ws[0].path) : ''}`).join('');
   };
-  const active = S.wts.filter(w => w.changes || w.ahead || w.path === S.wt);
+  // a repo with open PRs stays visible even when its worktrees are clean
+  const active = S.wts.filter(w => w.changes || w.ahead || w.path === S.wt || S.prs[w.repo]?.prs?.length);
   const clean = S.wts.filter(w => !active.includes(w));
-  $('#wts').innerHTML = group(active) + (clean.length ? `<details class="clean"><summary>No changes (${clean.length})</summary>${group(clean)}</details>` : '');
+  $('#wts').innerHTML = group(active, true) + (clean.length ? `<details class="clean"><summary>No changes (${clean.length})</summary>${group(clean)}</details>` : '');
   $('#roots').innerHTML = S.roots.map(r => `<div><span>${esc(r)}</span><a data-rmroot="${esc(r)}" title="remove">✕</a></div>`).join('');
 }
 
@@ -238,7 +258,8 @@ async function renderOverview() {
   ].filter(([n]) => n).map(([n, t, k]) => `<span class="chip big c-${k}">${n} ${t}</span>`).join('');
   const n = r.notes;
   $('#view').innerHTML = `
-    <div class="headline">${esc(n?.goal || r.headline || fallbackHeadline(r))}</div>
+    <div class="headline">${esc(r.pr ? r.pr.title : n?.goal || r.headline || fallbackHeadline(r))}</div>
+    ${r.pr ? prBlock(r.pr) + (r.headline ? `<div class="tourq">What the code does</div><p class="tourp">${esc(r.headline)}</p>` : '') : ''}
     ${r.tasks.length ? `<button class="tourbtn" data-tour="0">▶ Start the guided tour <span>${tourSteps().length} steps · ← → keys</span></button>` : ''}
     ${n?.error ? `<div class="warn">.diffmap/notes.json is not valid JSON: ${esc(n.error)}</div>` : ''}
     ${n?.stale?.length ? `<div class="warn">Notes are older than ${n.stale.length} changed file${n.stale.length > 1 ? 's' : ''}. Run /diffmap-notes again in that session.</div>` : ''}
@@ -532,6 +553,16 @@ function tourSteps() {
   return steps;
 }
 const goTour = i => go('#/tour/' + i);
+// the pull request's own words: title, author, description (markdown shown as plain text), linked issues
+function prBlock(pr, full) {
+  if (!pr) return '';
+  const body = pr.body.replace(/<!--[\s\S]*?-->/g, '').replace(/\r/g, '').trim();
+  return `<div class="prbox">
+    <div class="prmeta"><span class="prn">#${pr.number}</span> by <b>${esc(pr.author)}</b> · ${esc(pr.head)} → ${esc(pr.base)}${pr.draft ? ' · draft' : ''} · <a href="${esc(pr.url)}" target="_blank" rel="noopener">open on GitHub ↗</a></div>
+    ${pr.issues.length ? `<div class="tourq">It fixes</div>${pr.issues.map(i => `<div class="prissue">#${i.number} ${esc(i.title)}</div>`).join('')}` : ''}
+    ${body ? `<div class="tourq">What the author says</div><div class="prbody">${md(full ? body : body.slice(0, 700) + (body.length > 700 ? '…' : ''))}</div>` : '<div class="muted">The author wrote no description.</div>'}
+  </div>`;
+}
 // risks a reader can see from the facts alone (Claude / notes add the deeper ones)
 function staticRisks(facts) {
   const out = [], host = new Set(), q = new Set(), w = new Set();
@@ -561,7 +592,8 @@ async function renderTour(i) {
   let body = '';
   if (st.kind === 'intro') {
     body = `<div class="tourq">What the change does</div>
-      <div class="tourbig">${esc(r.notes?.goal || r.headline || fallbackHeadline(r))}</div>
+      <div class="tourbig">${esc(r.pr ? r.pr.title : r.notes?.goal || r.headline || fallbackHeadline(r))}</div>
+      ${r.pr ? prBlock(r.pr, true) + (r.headline ? `<div class="tourq">What the code does</div><p class="tourp">${esc(r.headline)}</p>` : '') : ''}
       <div class="tourq">It has ${r.tasks.length} part${r.tasks.length === 1 ? '' : 's'}. You read them in this order:</div>
       <ol class="tourtoc">${r.tasks.map(x => `<li><b>${esc(x.title)}</b>${x.summary ? ` <span class="muted">— ${esc(x.summary)}</span>` : ''}</li>`).join('')}</ol>`;
   } else if (st.kind === 'task') {
@@ -715,9 +747,10 @@ document.addEventListener('selectionchange', () => {
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-ask-repo],[data-explain],[data-ask],[data-chatnew],[data-chatclose],.ln[data-i]:not(.ts),[data-tour],[data-tourunit],[data-goto],[data-wt],[data-task],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
+  const t = e.target.closest('[data-pr],[data-ask-repo],[data-explain],[data-ask],[data-chatnew],[data-chatclose],.ln[data-i]:not(.ts),[data-tour],[data-tourunit],[data-goto],[data-wt],[data-task],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
   if (!t) return;
-  if (t.dataset.wt) { S.wt = t.dataset.wt; store.set('wt', S.wt); S.review = null; S.sig = null; S.lastSigChange = 0; renderSide(); go('#/'); return loadReview(); }
+  if (t.dataset.pr) return openPR(t.dataset.prwt, +t.dataset.pr, t);
+  if (t.dataset.wt) { S.pr = null; store.set('pr', null); S.wt = t.dataset.wt; store.set('wt', S.wt); S.review = null; S.sig = null; S.lastSigChange = 0; renderSide(); go('#/'); return loadReview(); }
   if (t.hasAttribute('data-ask-repo')) return openChat(null);
   if (t.hasAttribute('data-explain')) return explainBlock(t.closest('.code'));
   if (t.hasAttribute('data-ask')) return openChat(await codeContext(t.closest('.code')));
