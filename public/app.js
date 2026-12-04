@@ -68,6 +68,7 @@ async function loadReview(quiet) {
     const r = await api('/api/review', P(), quiet ? { quiet } : undefined);
     if (S.review?.sig !== r.sig) { S.files.clear(); if (S.sig) S.lastSigChange = Date.now(); }
     S.review = r; S.sig = r.sig; S.cv = r.claude.version;
+    if (S.reviewPrompt === undefined) { S.reviewPrompt = ''; api('/api/review-prompt', P()).then(j => { S.reviewPrompt = j.prompt; }).catch(() => {}); }
     if (S.wts.length) renderSide(); // the open change's triage line counts from the loaded review
   } catch (e) {
     S.review = null;
@@ -104,7 +105,8 @@ setInterval(async () => {
     if (s.sig !== S.sig || s.claude.version !== S.cv) {
       const live = $('#live'); if (live) { live.classList.add('flash'); setTimeout(() => live.classList.remove('flash'), 600); }
       await loadReview(true);
-    } else maybeAutoSummarize();
+    } else if (S.review.notesHelp?.job.state === 'running') await loadReview(true); // Claude is writing notes: refresh so the card follows the job (done or failed)
+    else maybeAutoSummarize();
   } catch { /* server restarting */ }
 }, 3000);
 setInterval(() => loadWorktrees(), 15000);
@@ -415,7 +417,19 @@ function about(r) {
   const said = title === first ? more.join(' ') : r.headline ?? '';
   return `<div class="about"><h1>${esc(title)}</h1>
     ${said ? `<p>${esc(said)}</p>` : c?.enabled && c.state === 'running' ? '<p class="muted">Claude is writing what this change does…</p>' : ''}
-    ${r.pr ? `<details class="more"><summary>What the PR author wrote</summary>${prBlock(r.pr, true)}</details>` : ''}</div>`;
+    ${r.pr ? `<details class="more"><summary>What the PR author wrote</summary>${prBlock(r.pr, true)}</details>` : ''}${notesCard(r)}</div>`;
+}
+// no notes from the agent: the agent knows why it did things, so ask it first (/diffmap-notes); else Claude reads the code and writes them
+function notesCard(r) {
+  const h = r.notesHelp;
+  if (!h) return '';
+  const job = h.job.state === 'running' ? '<span class="muted">Claude is reading the change and writing the notes…</span>'
+    : `<button class="ghost" data-notes="write">Let Claude write them now</button>${h.job.state === 'error' ? ` <span class="bad" title="${esc(h.job.error)}">failed (hover)</span>` : ''}`;
+  return `<div class="notescard"><b>The agent left no notes.</b> Notes say why each part exists and group the change by task.
+    <ol><li>${h.skill ? 'Skill installed ✓' : '<button class="ghost" data-notes="skill">Install the /diffmap-notes skill</button>'}</li>
+    <li>In the agent's session, run <code>/diffmap-notes</code> <button class="ghost" data-notes="copy">Copy</button>, the agent knows why it did things.</li>
+    <li>This page reloads by itself when the notes land.</li></ol>
+    <div>Agent gone? ${job} <span class="muted">(reads the code, so the why is a guess)</span></div></div>`;
 }
 const flatSteps = () => paths().flatMap((p, pi) => p.steps.map((s, si) => ({ pi, si, ...s }))).filter(s => !s.ref);
 // picking a step only redraws the right side, so the path list keeps its place
@@ -612,10 +626,10 @@ async function showMonaco(body, fd) {
 
 // static checks: what the change made (added lines / changed files). Each finding is shown in its code, with why it matters,
 // a Fix button (Claude Code edits the worktree) and an Ignore button (old code you do not want to touch now).
-const TOOLS = { eslint: 'Lint (project ESLint)', biome: 'Lint (Biome)', tsc: 'Types (tsc)', knip: 'Unused code (Knip)', jscpd: 'Copy-paste (jscpd)', semgrep: 'Security (Semgrep)', rules: 'Your written rules', risk: 'Common risk' };
+const TOOLS = { eslint: 'Lint (project ESLint)', biome: 'Lint (Biome)', tsc: 'Types (tsc)', knip: 'Unused code (Knip)', jscpd: 'Copy-paste (jscpd)', semgrep: 'Security (Semgrep)', rules: 'Your written rules', risk: 'Common risk', you: 'How you review' };
 // Claude's hits: a written rule, or one of the common risks it checks on every change
-const CLAUDE_TOOLS = new Set(['rules', 'risk']), claudeTool = h => /^risk: /.test(h.rule) ? 'risk' : 'rules';
-const TOOLMK = { rules: '✎', risk: '⚠', jscpd: '⧉', semgrep: '⛨', knip: '∅', tsc: 'T' };
+const CLAUDE_TOOLS = new Set(['rules', 'risk', 'you']), claudeTool = h => /^risk: /.test(h.rule) ? 'risk' : /^you: /.test(h.rule) ? 'you' : 'rules';
+const TOOLMK = { rules: '✎', risk: '⚠', you: '◉', jscpd: '⧉', semgrep: '⛨', knip: '∅', tsc: 'T' };
 const WHY = {
   noExplicitAny: '`any` turns off type checks for this value. Wrong data can then pass through with no error.',
   useConst: 'The value never changes. `const` tells the reader that, and stops a change by mistake later.',
@@ -675,7 +689,7 @@ function todoItems(r) {
 }
 const goneTests = r => r.files.filter(f => f.layer === 'tests' && f.status === 'D');
 // minor Claude findings (style / rule-only, or a problem the code had before this change) are listed but not counted
-const minor = f => CLAUDE_TOOLS.has(f.tool) && (f.old || f.severity === 'low');
+const minor = f => CLAUDE_TOOLS.has(f.tool) && f.tool !== 'you' && (f.old || f.severity === 'low'); // what you asked for is never folded away
 const todoCount = r => todoItems(r).all.filter(f => !minor(f)).length + goneTests(r).length;
 // a file named in the agent's words becomes a link (full path, or a name only one changed file has)
 const linkFiles = (s, r) => esc(s).replace(/[\w./-]+\.\w+/g, m => {
@@ -706,7 +720,7 @@ function renderTodo() {
   const sevOf = f => f.severity ?? 'medium', SEVN = { high: 'serious', medium: 'wrong behaviour' };
   const claudeHtml = fs => {
     const big = fs.filter(f => !minor(f)), low = fs.filter(minor);
-    return big.map(f => `<div class="chk"><div class="chkh"><span class="sev ${sevOf(f)}">${SEVN[sevOf(f)]}</span><span class="linttag ${f.tool}">${TOOLMK[f.tool] ?? '⚠'} ${esc(f.rule.replace(/^risk: /, ''))}</span></div>${snip(f)}</div>`).join('')
+    return big.map(f => `<div class="chk"><div class="chkh">${f.tool === 'you' && sevOf(f) === 'low' ? '<span class="sev">look here</span>' : `<span class="sev ${sevOf(f)}">${SEVN[sevOf(f)] ?? 'look here'}</span>`}<span class="linttag ${f.tool}">${TOOLMK[f.tool] ?? '⚠'} ${esc(f.rule.replace(/^(risk|you): /, ''))}</span></div>${snip(f)}</div>`).join('')
       + (low.length ? `<details class="more"><summary>${low.length} minor: style, written rules, or a problem the code already had before this change</summary>${group(low)}</details>` : '');
   };
   const stat = all.filter(f => !CLAUDE_TOOLS.has(f.tool)), rules = all.filter(f => CLAUDE_TOOLS.has(f.tool));
@@ -724,7 +738,7 @@ function renderTodo() {
     <p class="muted">Problems in the lines this change added. Old code is not checked. Fix each one, or Ignore it if you won't touch it now.${c.canFix ? '' : ' Fix only works on a local folder, not on a PR or a commit range.'}</p>
     ${last}${testsPart}
     <section><h2>Claude checks${rules.length ? ` <span class="cnt">${rules.length}</span>` : ''}</h2>
-      <p class="muted">What linters miss: who may do an action, ids taken from the request, quiet fallbacks to the first user, checks that disagree with their message, missing state checks, weakened tests${c.rulesFile ? `, and the rules in ${esc(c.rulesFile)} (the project's rules win)` : ''}.</p>${rulesPart}</section>
+      <p class="muted">What linters miss: who may do an action, ids taken from the request, quiet fallbacks to the first user, checks that disagree with their message, missing state checks, weakened tests${c.rulesFile ? `, and the rules in ${esc(c.rulesFile)} (the project's rules win)` : ''}${S.reviewPrompt ? ', and how you review (◉)' : ''}.</p>${promptBox()}${rulesPart}</section>
     <section><h2>Static checks${stat.length ? ` <span class="cnt">${stat.length}</span>` : ''}</h2>
       ${stat.length ? group(stat) : c.state === 'running' ? '<div class="muted">Running…</div>' : '<div class="ok">✓ No problems found.</div>'}
       <details class="more"><summary>Which tools ran</summary><ul class="ran">${ran}</ul>${c.uses?.length ? `<div class="muted">The project's own settings win over diffmap's: ${c.uses.map(u => `<code>${esc(u)}</code>`).join(', ')}.</div>` : ''}</details></section>
@@ -938,7 +952,7 @@ document.addEventListener('click', async e => {
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-step],[data-left],[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-prmine],[data-side],[data-pr],[data-ask-repo],[data-ask],[data-chatnew],[data-chatclose],[data-wt],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
+  const t = e.target.closest('[data-step],[data-left],[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-saveprompt],[data-prmine],[data-side],[data-notes],[data-pr],[data-ask-repo],[data-ask],[data-chatnew],[data-chatclose],[data-wt],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
   if (!t) return;
   if (t.dataset.step) return selectStep(t.dataset.step);
   if (t.dataset.left) return showLeft(t.dataset.left);
@@ -950,6 +964,8 @@ document.addEventListener('click', async e => {
   if (t.dataset.ignorerule) return ignore(rkey(FIXES[+t.dataset.ignorerule]));
   if (t.hasAttribute('data-unignore')) { store.set('ign:' + S.wt, []); return route(true); }
   if (t.hasAttribute('data-rulescheck')) return runRulesCheck();
+  if (t.hasAttribute('data-saveprompt')) return savePrompt();
+  if (t.dataset.notes) return notesAction(t.dataset.notes, t);
   if (t.dataset.side) { S.side = t.dataset.side; store.set('side', S.side); return renderSide(); }
   if (t.dataset.prmine) { S.minePRs = t.dataset.prmine === '1'; store.set('minePRs', S.minePRs); return renderSide(); }
   if (t.dataset.pr) return openPR(t.dataset.prwt, +t.dataset.pr, t);
@@ -998,3 +1014,28 @@ document.addEventListener('submit', e => {
 document.addEventListener('keydown', e => {
   if (e.target.id === 'chatin' && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#chatform').requestSubmit(); }
 });
+
+async function notesAction(what, el) {
+  if (what === 'copy') { await navigator.clipboard.writeText('/diffmap-notes'); return note('Copied /diffmap-notes'); }
+  el.disabled = true;
+  try { await api(what === 'skill' ? '/api/notes/skill' : '/api/notes/write', P(), { method: 'POST' }); }
+  catch (e) { el.disabled = false; return alert(e.message); }
+  // the live poll reloads the page when notes.json appears; refresh now so the card shows the new state
+  await loadReview(); route(true);
+}
+
+// how you review: your own words to Claude, used on every check (saved in diffmap's config.json). Lines it flags get a ◉ tag
+function promptBox() {
+  return `<details class="myprompt"${S.promptOpen ? ' open' : ''}><summary>How I review${S.reviewPrompt ? ' <span class="muted">(set: Claude follows it on every check)</span>' : ' <span class="muted">(tell Claude what to look for)</span>'}</summary>
+    <textarea id="reviewPrompt" rows="5" placeholder="Example: Flag any DB write outside a transaction. Point me at money, auth and delete code even if it looks fine. I don't care about naming.">${esc(S.promptDraft ?? S.reviewPrompt ?? '')}</textarea>
+    <button data-saveprompt>Save and check again</button></details>`;
+}
+async function savePrompt() {
+  const j = await api('/api/review-prompt', P(), { method: 'POST', body: JSON.stringify({ prompt: $('#reviewPrompt').value }) });
+  S.reviewPrompt = j.prompt; S.promptOpen = false; S.promptDraft = undefined;
+  note(j.prompt ? 'Saved. Claude checks again with your prompt.' : 'Prompt cleared.');
+  await runRulesCheck();
+}
+// a re-render (live updates) must not close the box or drop what you typed
+document.addEventListener('toggle', e => { if (e.target.classList?.contains('myprompt')) S.promptOpen = e.target.open; }, true);
+document.addEventListener('input', e => { if (e.target.id === 'reviewPrompt') S.promptDraft = e.target.value; });

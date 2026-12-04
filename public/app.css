@@ -516,3 +516,13 @@ body::before { content: ''; position: fixed; top: 0; left: 0; right: 0; height: 
   background: linear-gradient(90deg, transparent, var(--accent, #4a9eff), transparent) 0 0 / 40% 100% no-repeat; }
 body.loading::before { opacity: 1; animation: loadbar 1s linear infinite; }
 @keyframes loadbar { from { background-position: -100% 0; } to { background-position: 200% 0; } }
+/* no notes from the agent: how to get them */
+.notescard { margin: 12px 0 4px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 13px; }
+.notescard ol { margin: 6px 0; padding-left: 20px; }
+.notescard li { margin: 3px 0; }
+.notescard button { font-size: 12px; padding: 1px 8px; }
+/* how I review: your prompt to Claude */
+.myprompt { margin: 6px 0 10px; }
+.myprompt > summary { cursor: pointer; font-weight: 600; }
+.myprompt textarea { display: block; width: 100%; margin: 6px 0; padding: 8px; font: inherit; font-size: 13px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; resize: vertical; }
+.linttag.you { color: #c792ea; border-color: #c792ea66; }

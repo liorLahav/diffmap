@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import type { ServerResponse } from 'node:http';
-import { readFileSync, writeFileSync, statSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, statSync, existsSync, cpSync, mkdirSync } from 'node:fs';
 import { join, normalize, extname, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,7 @@ import { scanWorktrees, resolveBase, signature, collectDiff, listSource, NOISE, 
 import type { Worktree, DiffFile } from './git.ts';
 import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, layerOf, isCode, isTest } from './analyze.ts';
 import type { FileInfo, Flow, Row, Block, Unit } from './analyze.ts';
-import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat, checkRules, rulesJob, RISKS, CHECK_V, fixFinding, fixJob, drawDiagram, diagramJob, diagramDone } from './claude.ts';
+import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat, checkRules, rulesJob, RISKS, CHECK_V, fixFinding, fixJob, writeNotes, notesJob, drawDiagram, diagramJob, diagramDone } from './claude.ts';
 import { checksFor, checks as checksState, rulesOf } from './checks.ts';
 import type { CheckRun } from './checks.ts';
 import { buildTasks } from './tasks.ts';
@@ -18,11 +18,15 @@ import { slugOf, listPRs, prInfo, fetchPR, me } from './github.ts';
 import type { Notes } from './tasks.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
+// the /diffmap-notes skill: shipped in skill/, installed for every Claude Code session in ~/.claude/skills
+const SKILL_SRC = join(ROOT, 'skill', 'diffmap-notes'), SKILL_DST = join(homedir(), '.claude', 'skills', 'diffmap-notes');
 const PORT = Number(process.env.PORT ?? 4317);
 const CONFIG = join(ROOT, 'config.json');
 const sha1 = (s: string) => createHash('sha1').update(s).digest('hex');
 
-const config: { roots: string[] } = existsSync(CONFIG) ? JSON.parse(readFileSync(CONFIG, 'utf8')) : { roots: [homedir()] };
+const config: { roots: string[]; reviewPrompt?: string } = existsSync(CONFIG) ? JSON.parse(readFileSync(CONFIG, 'utf8')) : { roots: [homedir()] };
+// the Claude check's cache key: the change + rules (rulesKey) + your review prompt
+const rk = (r: { rulesKey?: string }) => r.rulesKey && (config.reviewPrompt ? sha1(r.rulesKey + '0' + config.reviewPrompt) : r.rulesKey);
 
 let worktrees: Worktree[] = [];
 let scannedAt = 0;
@@ -208,9 +212,10 @@ function withClaude(key: string, r: Review) {
   const job = jobOf(key);
   const d = r.diagramKey ? { diagram: cache.diagrams?.[r.diagramKey], diagramState: diagramJob(r.diagramKey) } : {};
   const missing = (r.diagramKey && !cache.diagrams?.[r.diagramKey] ? 1 : 0) + r.claudeReq.units.filter(u => !cache.units[u.key]).length + r.claudeReq.flows.filter(f => !cache.flows[f.key]).length
-    + (cache.headlines[r.claudeReq.headlineKey] ? 0 : 1) + (r.rulesKey && rulesJob(r.rulesKey).state === 'idle' ? 1 : 0);
-  const checks = { ...(m as unknown as { checks: object }).checks, state: r.run.state, tools: r.run.tools, uses: r.run.uses, findings: r.run.findings.map(f => withCode(r, f)), fixing: fixJob(r.model.wt as string), rules: r.rulesKey ? cache.rules?.[r.rulesKey]?.map(f => withCode(r, f)) : undefined, rulesState: r.rulesKey ? rulesJob(r.rulesKey) : undefined };
-  return { ...m, ...d, checks, claude: { ...job, version: job.version * 1000 + checksState.version + diagramDone.version * 1_000_000, enabled: claudeEnabled, missing } };
+    + (cache.headlines[r.claudeReq.headlineKey] ? 0 : 1) + (rk(r) && rulesJob(rk(r)!).state === 'idle' ? 1 : 0);
+  const checks = { ...(m as unknown as { checks: object }).checks, state: r.run.state, tools: r.run.tools, uses: r.run.uses, findings: r.run.findings.map(f => withCode(r, f)), fixing: fixJob(r.model.wt as string), rules: rk(r) ? cache.rules?.[rk(r)!]?.map(f => withCode(r, f)) : undefined, rulesState: rk(r) ? rulesJob(rk(r)!) : undefined };
+  const notesHelp = r.local && !(m as { notes?: unknown }).notes ? { skill: existsSync(join(SKILL_DST, 'SKILL.md')), job: notesJob(r.model.wt as string) } : undefined;
+  return { ...m, ...d, checks, notesHelp, claude: { ...job, version: job.version * 1000 + checksState.version + diagramDone.version * 1_000_000, enabled: claudeEnabled, missing } };
 }
 
 /** a finding plus the code around it (diff rows: 2 before, 2 after, removed lines too), so the list can show where and why */
@@ -240,7 +245,7 @@ function fileView(r: Review, wt: string, path: string) {
   const effects: Record<number, { kind: string; text: string }> = {};
   for (const u of r.files.get(path)?.units ?? []) for (const f of u.facts) effects[f.line] ??= { kind: f.kind, text: (f.op ? f.op + ' ' : '') + f.target };
   const lint: Record<number, { tool: string; rule: string; message: string; text: string }[]> = {};
-  for (const f of [...r.run.findings, ...(r.rulesKey ? (cache.rules?.[r.rulesKey] ?? []).map(h => ({ ...h, tool: h.rule.startsWith('risk: ') ? 'risk' : 'rules' })) : [])]) if (f.path === path) (lint[f.line] ??= []).push({ ...f, text: rows.find(x => x.t !== '-' && x.n === f.line)?.s.trim() ?? '' });
+  for (const f of [...r.run.findings, ...(rk(r) ? (cache.rules?.[rk(r)!] ?? []).map(h => ({ ...h, tool: h.rule.startsWith('risk: ') ? 'risk' : h.rule.startsWith('you: ') ? 'you' : 'rules' })) : [])]) if (f.path === path) (lint[f.line] ??= []).push({ ...f, text: rows.find(x => x.t !== '-' && x.n === f.line)?.s.trim() ?? '' });
   return { path, lang, rows, ...sk, effects, lint, shorts: shortenings(path, newText(rows)), status: d?.status ?? 'same', loaded: !!rows.length || !d };
 }
 
@@ -312,9 +317,9 @@ createServer(async (req, res) => {
       if (st?.sig !== sig) stillSince.set(wt, { sig, at: Date.now() });
       else if (Date.now() - st.at > 60_000 && !warming.has(wt) && reviews.get(wt + '|')?.sig !== sig) {
         warming.add(wt);
-        buildReview(wt, '').then(r => { if (r.rulesKey) checkRules(r.rulesKey, r.rulesFile ?? '', r.rulesText ?? '', r.rulesCode ?? '', r.local ? wt : undefined); }).catch(() => {}).finally(() => warming.delete(wt));
+        buildReview(wt, '').then(r => { if (rk(r)) checkRules(rk(r)!, r.rulesFile ?? '', r.rulesText ?? '', r.rulesCode ?? '', r.local ? wt : undefined, config.reviewPrompt); }).catch(() => {}).finally(() => warming.delete(wt));
       }
-      const prev = reviews.get(wt + '|'), rules = prev?.rulesKey ? cache.rules?.[prev.rulesKey] : undefined;
+      const prev = reviews.get(wt + '|'), rules = prev && rk(prev) ? cache.rules?.[rk(prev)!] : undefined;
       return send(res, 200, {
         // the agent's own goal says more than its last commit message ("Add diffmap notes")
         files, subject: readNotes(wt).notes?.goal || (await tryGit(wt, ['log', '-1', '--format=%s', `${base.from}..HEAD`])).trim(),
@@ -367,6 +372,22 @@ Question: ${message}`;
       }
       return send(res, 200, await chat(wt, msg, session));
     }
+    if (url.pathname === '/api/review-prompt') {
+      // how you review: your own instructions, added to every Claude check (a new prompt = a new check)
+      if (req.method === 'POST') { config.reviewPrompt = String(JSON.parse(await readBody(req)).prompt ?? '').slice(0, 4000).trim() || undefined; writeFileSync(CONFIG, JSON.stringify(config, null, 2)); }
+      return send(res, 200, { prompt: config.reviewPrompt ?? '' });
+    }
+    if (url.pathname === '/api/notes/skill' && req.method === 'POST') {
+      cpSync(SKILL_SRC, SKILL_DST, { recursive: true });
+      return send(res, 200, { ok: true });
+    }
+    if (url.pathname === '/api/notes/write' && req.method === 'POST') {
+      // no notes from the agent: Claude reads the change and writes them (local worktrees only)
+      if (!r.local || !r.rulesCode) return send(res, 400, { error: 'Notes need a local worktree with code changes' });
+      const skill = readFileSync(join(SKILL_SRC, 'SKILL.md'), 'utf8').replace(/^---[\s\S]*?---\s*/, '');
+      writeNotes(wt, skill, r.rulesCode, j => { mkdirSync(join(wt, '.diffmap'), { recursive: true }); writeFileSync(join(wt, '.diffmap', 'notes.json'), JSON.stringify(j, null, 2)); });
+      return send(res, 200, notesJob(wt));
+    }
     if (url.pathname === '/api/fix' && req.method === 'POST') {
       // fix one finding with Claude Code, in this worktree (never for PRs / commit ranges)
       if (!r.local) return send(res, 400, { error: 'Fixes need a local worktree diff (not a PR or a commit range)' });
@@ -375,13 +396,13 @@ Question: ${message}`;
       return send(res, 200, await fixFinding(wt, { path: f.path, line: Number(f.line) || 0, tool: String(f.tool), rule: String(f.rule), message: String(f.message) }));
     }
     if (url.pathname === '/api/rules-check' && req.method === 'POST') {
-      if (!r.rulesKey) return send(res, 400, { error: 'No code changed' });
-      checkRules(r.rulesKey, r.rulesFile ?? '', r.rulesText ?? '', r.rulesCode!, r.local ? wt : undefined);
-      return send(res, 200, rulesJob(r.rulesKey));
+      if (!rk(r)) return send(res, 400, { error: 'No code changed' });
+      checkRules(rk(r)!, r.rulesFile ?? '', r.rulesText ?? '', r.rulesCode!, r.local ? wt : undefined, config.reviewPrompt);
+      return send(res, 200, rulesJob(rk(r)!));
     }
     if (url.pathname === '/api/summarize' && req.method === 'POST') {
       summarize(key, r.claudeReq); if (r.diagramKey) drawDiagram(r.diagramKey, r.diagramCode);
-      if (r.rulesKey) checkRules(r.rulesKey, r.rulesFile ?? '', r.rulesText ?? '', r.rulesCode ?? '', r.local ? wt : undefined); // rules + common risks: no click needed
+      if (rk(r)) checkRules(rk(r)!, r.rulesFile ?? '', r.rulesText ?? '', r.rulesCode ?? '', r.local ? wt : undefined, config.reviewPrompt); // rules + common risks: no click needed
       return send(res, 200, jobOf(key));
     }
     send(res, 404, { error: 'not found' });

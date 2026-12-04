@@ -219,7 +219,7 @@ export const RISKS = `- An action that changes data and never checks that the ca
 /** Does the change follow the repo's own written rules (CLAUDE.md / AGENTS.md), and does it avoid the common risks above? One Claude call per change, cached. */
 const ruleJobs = new Map<string, { state: 'running' | 'error'; error?: string }>();
 export const rulesJob = (key: string) => cache.rules?.[key] ? { state: 'done' as const } : ruleJobs.get(key) ?? { state: 'idle' as const };
-export function checkRules(key: string, rulesFile: string, rules: string, code: string, cwd?: string) {
+export function checkRules(key: string, rulesFile: string, rules: string, code: string, cwd?: string, mine?: string) {
   if (!enabled || ruleJobs.get(key)?.state === 'running' || cache.rules?.[key]) return;
   ruleJobs.set(key, { state: 'running' });
   const prompt = `${rules ? `These are the rules for code in this repository (from ${rulesFile}). Project rules come from the repository; "your rules" are the developer's own.
@@ -228,7 +228,11 @@ When a project rule and one of your rules disagree, the project rule wins: do no
 ${rules}
 </rules>
 ` : 'This repository has no written rules.\n'}
-Also check these common risks (report them with "from": "risk"):
+${mine ? `The reviewer told you how they review. Follow it: report what they asked for with "from": "reviewer". Also report, with "from": "reviewer", places they would want to look at under these instructions even when you are not sure it is wrong (say so in the message).
+<reviewer>
+${mine}
+</reviewer>
+` : ''}Also check these common risks (report them with "from": "risk"):
 ${RISKS}
 
 Below is a code change. Lines start with "+" (added), "-" (removed) or " " (context); each line has "path:line" before it.
@@ -240,13 +244,13 @@ Only rules that apply to code (skip workflow rules like "commit often"). Do not 
 severity: "high" = security, money, data loss or wrong data saved; "medium" = wrong behaviour, a crash, a broken build or test; "low" = breaks a written rule or style with no effect on behaviour.
 new: false when this change only repeats a problem the code already had (the same pattern is in the removed or unchanged lines, or the agent's notes say the whole code base works this way), or when it makes an old problem smaller. true when this change brings the problem in, and also when the agent says it fixed or removed the problem but it is still there.
 ${STE}
-Return ONLY JSON: [{"path": "...", "line": 12, "severity": "high" or "medium" or "low", "new": true or false, "rule": "the rule or risk, quoted short", "from": "project" or "yours" or "risk", "message": "what goes wrong, one sentence"}]. Return [] if nothing is wrong.
+Return ONLY JSON: [{"path": "...", "line": 12, "severity": "high" or "medium" or "low", "new": true or false, "rule": "the rule or risk, quoted short", "from": "project" or "yours" or "risk"${mine ? ' or "reviewer"' : ''}, "message": "what goes wrong, one sentence"}]. Return [] if nothing is wrong.
 
 ${code}`;
   const parse = (text: string): RuleHit[] => {
     const arr = JSON.parse(/\[[\s\S]*\]/.exec(text)?.[0] ?? '[]');
     return (Array.isArray(arr) ? arr : []).filter(h => h && typeof h.path === 'string').map(h => ({ path: h.path, line: Number(h.line) || 0, severity: SEV.includes(h.severity) ? h.severity : 'medium', ...(h.new === false ? { old: true } : {}),
-      rule: (h.from === 'yours' ? 'yours: ' : h.from === 'risk' ? 'risk: ' : '') + String(h.rule ?? ''), message: String(h.message ?? '') }));
+      rule: (h.from === 'yours' ? 'yours: ' : h.from === 'risk' ? 'risk: ' : h.from === 'reviewer' ? 'you: ' : '') + String(h.rule ?? ''), message: String(h.message ?? '') }));
   };
   // ponytail: two independent reads, merged: one read alone missed a real auth hole about one time in two. local worktrees also get Read/Grep (siblings, callers)
   const read = () => ask(prompt, cwd ? { cwd, args: ['--allowedTools', 'Read', 'Grep', 'Glob', '--disallowedTools', 'Edit', 'Write', 'Bash', 'NotebookEdit'] } : {});
@@ -257,6 +261,23 @@ ${code}`;
     save();
     ruleJobs.delete(key);
   }).catch(e => ruleJobs.set(key, { state: 'error', error: String(e.message ?? e) }));
+}
+
+/** No notes from the agent: Claude reads the change and writes .diffmap/notes.json the /diffmap-notes way. Read-only tools; the server writes the file. */
+const notesJobs = new Map<string, { state: 'running' | 'error'; error?: string }>();
+export const notesJob = (wt: string) => notesJobs.get(wt) ?? { state: 'idle' as const };
+export function writeNotes(wt: string, skill: string, code: string, save: (json: unknown) => void) {
+  if (!enabled || notesJobs.get(wt)?.state === 'running') return;
+  notesJobs.set(wt, { state: 'running' });
+  ask(`${skill}
+
+You did NOT write this change: an agent did, and left no notes. Read the change below and the code around it (you may Read and Grep files here) and write the notes as if you were that agent, from what the code shows.
+Where you cannot know why something was done, do not guess: put it in "questions". Do not run commands and do not write files.
+Return ONLY the notes JSON object.
+
+${code}`, { cwd: wt, args: ['--allowedTools', 'Read', 'Grep', 'Glob', '--disallowedTools', 'Edit', 'Write', 'Bash', 'NotebookEdit'] })
+    .then(t => { save(JSON.parse(/\{[\s\S]*\}/.exec(t)?.[0] ?? 'x')); notesJobs.delete(wt); })
+    .catch(e => notesJobs.set(wt, { state: 'error', error: String(e.message ?? e) }));
 }
 
 /** Fix one static-check finding with Claude Code in the worktree. One fix at a time per worktree, so edits never clash. */
