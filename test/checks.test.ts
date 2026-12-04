@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checksFor } from '../src/checks.ts';
+import { checksFor, rulesOf } from '../src/checks.ts';
 
 test('checks report only problems the change made (added lines), incl. copy-paste', async () => {
   process.env.DIFFMAP_SEMGREP = 'off'; // no network in tests
@@ -36,4 +36,14 @@ test("the project's own tools win: with an ESLint config, Biome only checks comp
   assert.deepEqual(run.findings.filter(f => f.tool === 'biome'), [], 'Biome lint rules are off');
   assert.ok(run.uses.includes('eslint.config.mjs'));
   assert.match(run.tools.eslint ?? '', /only for local worktrees/);
+});
+
+test('written rules: the project rules and yours, project first', () => {
+  const wt = mkdtempSync(join(tmpdir(), 'dm-wt-')), home = mkdtempSync(join(tmpdir(), 'dm-home-'));
+  writeFileSync(join(wt, 'CLAUDE.md'), 'Use tabs.');
+  writeFileSync(join(home, 'mine.md'), 'Use spaces. No any.');
+  const r = rulesOf(wt, join(home, 'mine.md'))!;
+  assert.equal(r.file, 'CLAUDE.md + your ~/.claude/CLAUDE.md');
+  assert.ok(r.text.indexOf('Use tabs.') < r.text.indexOf('Use spaces.'));
+  assert.equal(rulesOf(home, join(home, 'none.md')), undefined);
 });

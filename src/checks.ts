@@ -5,14 +5,14 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, rmSync, readdirSync } from 'node:fs';
 import { join, dirname, delimiter, relative } from 'node:path';
-import { tmpdir } from 'node:os';
+import { tmpdir, homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 
 export type Tool = 'eslint' | 'biome' | 'tsc' | 'knip' | 'jscpd' | 'semgrep' | 'rules';
 export interface Finding { tool: Tool; path: string; line: number; rule: string; message: string; severity: 'error' | 'warning' | 'info'; added: boolean }
 export interface ChangedFile { path: string; text: string; added: Set<number> }
-export interface CheckRun { state: 'running' | 'done'; findings: Finding[]; tools: Partial<Record<Tool, string>>; uses: string[] }
+export interface CheckRun { state: 'running' | 'done'; findings: Finding[]; tools: Partial<Record<Tool, string>>; uses: string[]; biomeOff?: number }
 
 const sha = (s: string) => createHash('sha1').update(s).digest('hex');
 const req = createRequire(import.meta.url);
@@ -66,9 +66,12 @@ async function runAll(wt: string, files: ChangedFile[], local: boolean, r: Check
     const semgrepCfg = has('.semgrep.yml', '.semgrep.yaml', '.semgrep');
     const knipCfg = has('knip.json', 'knip.jsonc', '.knip.json', '.knip.jsonc', 'knip.ts', 'knip.js', 'knip.config.ts', 'knip.config.js') ?? (pkg.knip ? 'package.json knip' : undefined);
     r.uses = [cfgName, eslintCfg, has('tsconfig.json'), knipCfg, jscpdCfg, semgrepCfg].filter((x): x is string => !!x);
-    // a project that lints with ESLint (and has no biome.json): ESLint lints, Biome only checks complexity
-    const biomeOnlyComplexity = !!eslintCfg && !cfgName;
-    writeFileSync(join(dir, cfgName ?? 'biome.json'), biomeConfig(cfgName && readFileSync(join(wt, cfgName), 'utf8'), biomeOnlyComplexity));
+    // a project that lints with ESLint (and has no biome.json): ESLint owns every rule it configures (on or off);
+    // Biome keeps only its rules that have no ESLint twin there. Unknown project rules (PR, ESLint not installed): Biome checks complexity only.
+    const owned = eslintCfg && !cfgName && local ? await eslintOwned(wt, dir, files) : undefined;
+    const biomeOnlyComplexity = !!eslintCfg && !cfgName && !owned;
+    if (owned) r.biomeOff = owned.length;
+    writeFileSync(join(dir, cfgName ?? 'biome.json'), biomeConfig(cfgName && readFileSync(join(wt, cfgName), 'utf8'), biomeOnlyComplexity, owned));
     if (jscpdCfg === '.jscpd.json') writeFileSync(join(dir, '.jscpd.json'), readFileSync(join(wt, '.jscpd.json')));
     const jobs: [Tool, () => Promise<Finding[] | string>][] = [
       ['eslint', () => !eslintCfg ? Promise.resolve('skipped: the project does not use ESLint')
@@ -90,21 +93,41 @@ async function runAll(wt: string, files: ChangedFile[], local: boolean, r: Check
             // ponytail: Biome reports complexity on the function's first line; count it when lines were added in the next 60 lines (use the unit range if this misfires)
             || (f.rule === 'noExcessiveCognitiveComplexity' && [...byPath.get(f.path)!.added].some(n => n >= f.line && n < f.line + 60)));
         r.findings.push(...mine);
-        r.tools[tool] = `${mine.length} found` + (tool === 'biome' && biomeOnlyComplexity ? ' · complexity only, the project lints with ESLint' : '');
+        r.tools[tool] = `${mine.length} found` + (tool !== 'biome' ? '' : biomeOnlyComplexity ? ' · complexity only, the project lints with ESLint'
+          : owned ? ` · ${owned.length} rules turned off: the project's ESLint sets them` : '');
       } catch (e) { r.tools[tool] = 'failed: ' + (e as Error).message.slice(0, 200); }
     }));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 /** the repo's biome.json (or a default), plus the complexity rule: too many branches in one function */
-function biomeConfig(repo: string | undefined, onlyComplexity = false) {
+function biomeConfig(repo: string | undefined, onlyComplexity = false, off: string[] = []) {
   // biome-ignore lint/suspicious/noExplicitAny: free-form JSON config
   let j: any;
   try { j = repo ? JSON.parse(repo) : { root: true, vcs: { enabled: false }, files: { ignoreUnknown: true }, javascript: { parser: { unsafeParameterDecoratorsEnabled: true } } }; }
   catch { return repo!; } // ponytail: JSONC with comments stays as is (no complexity rule)
   if (onlyComplexity) j.linter = { rules: { recommended: false, complexity: { noExcessiveCognitiveComplexity: 'warn' } } };
   ((((j.linter ??= {}).rules ??= {}).complexity ??= {}).noExcessiveCognitiveComplexity ??= 'warn');
+  for (const g of off) { const [group, rule] = g.split('/'); (j.linter.rules[group] ??= {})[rule] = 'off'; }
   return JSON.stringify(j);
+}
+
+/** Biome rules ("group/rule") that have a twin among the ESLint rules the project configures (on or off).
+ *  ESLint gives the rules (--print-config, loads repo code: local only); Biome's own "migrate eslint" maps them, run on a JSON copy in a temp folder. */
+async function eslintOwned(wt: string, tmp: string, files: ChangedFile[]): Promise<string[] | undefined> {
+  const bin = join(wt, 'node_modules', 'eslint', 'bin', 'eslint.js');
+  const file = files.find(f => /\.(c|m)?(j|t)sx?$/i.test(f.path));
+  if (!existsSync(bin) || !file) return undefined;
+  const cfg = json((await run(process.execPath, [bin, '--print-config', file.path], wt)).out);
+  if (!cfg?.rules) return undefined;
+  const m = join(tmp, '.eslint-map');
+  mkdirSync(m, { recursive: true });
+  writeFileSync(join(m, '.eslintrc.json'), JSON.stringify({ rules: Object.fromEntries(Object.keys(cfg.rules).map(k => [k, 'error'])) }));
+  writeFileSync(join(m, 'biome.json'), '{}');
+  await run(process.execPath, [BIOME, 'migrate', 'eslint', '--include-inspired', '--include-nursery', '--write'], m);
+  const rules = json(readFileSync(join(m, 'biome.json'), 'utf8'))?.linter?.rules ?? {};
+  rmSync(m, { recursive: true, force: true });
+  return Object.entries(rules).flatMap(([g, rs]) => (rs && typeof rs === 'object' ? Object.keys(rs).map(r => `${g}/${r}`) : []));
 }
 
 /** the project's own ESLint, with its own config and plugins (loads repo code: local worktrees only) */
@@ -201,11 +224,14 @@ async function knip(wt: string, changed: Map<string, ChangedFile>): Promise<Find
   return found;
 }
 
-/** the repo's written rules for agents and developers */
-export function rulesOf(wt: string): { file: string; text: string } | undefined {
-  for (const f of ['CLAUDE.md', 'AGENTS.md', '.claude/CLAUDE.md', '.github/copilot-instructions.md']) {
-    const p = join(wt, f);
-    if (existsSync(p)) return { file: f, text: readFileSync(p, 'utf8').slice(0, 20_000) };
-  }
-  return undefined;
+/** written rules: the repo's (CLAUDE.md / AGENTS.md…) and yours (~/.claude/CLAUDE.md). When they disagree, the repo's rule wins. */
+export function rulesOf(wt: string, mine = join(homedir(), '.claude', 'CLAUDE.md')): { file: string; text: string } | undefined {
+  const read = (p: string) => (existsSync(p) ? readFileSync(p, 'utf8').slice(0, 20_000) : undefined);
+  const f = ['CLAUDE.md', 'AGENTS.md', '.claude/CLAUDE.md', '.github/copilot-instructions.md'].find(n => existsSync(join(wt, n)));
+  const project = f && read(join(wt, f)), yours = read(mine);
+  if (!project && !yours) return undefined;
+  return {
+    file: [f, yours && 'your ~/.claude/CLAUDE.md'].filter(Boolean).join(' + '),
+    text: [project && `<project-rules from="${f}">\n${project}\n</project-rules>`, yours && `<your-rules from="~/.claude/CLAUDE.md">\n${yours}\n</your-rules>`].filter(Boolean).join('\n'),
+  };
 }

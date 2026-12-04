@@ -322,7 +322,7 @@ Question: ${message}`;
       return send(res, 200, await fixFinding(wt, { path: f.path, line: Number(f.line) || 0, tool: String(f.tool), rule: String(f.rule), message: String(f.message) }));
     }
     if (url.pathname === '/api/rules-check' && req.method === 'POST') {
-      if (!r.rulesKey) return send(res, 400, { error: 'This repo has no CLAUDE.md or AGENTS.md' });
+      if (!r.rulesKey) return send(res, 400, { error: 'No written rules (no CLAUDE.md or AGENTS.md in the repo, no ~/.claude/CLAUDE.md)' });
       checkRules(r.rulesKey, r.rulesFile!, r.rulesText!, r.rulesCode!);
       return send(res, 200, rulesJob(r.rulesKey));
     }

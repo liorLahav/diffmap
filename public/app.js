@@ -640,14 +640,14 @@ function checksHtml(r) {
     return `<div class="tourq">${TOOLS[t]} · ${/^\d/.test(st ?? "") ? fs.length : ""}${why ? ` <span class="muted">${esc(why)}</span>` : ""}</div>${fs.length ? group(fs) : ''}`;
   }).join('');
   const st = c.rulesState?.state, rules = all.filter(f => f.tool === 'rules');
-  const rulesPart = !c.rulesFile ? '<div class="muted">This repo has no CLAUDE.md or AGENTS.md, so there are no written rules to check.</div>'
+  const rulesPart = !c.rulesFile ? '<div class="muted">No written rules: the repo has no CLAUDE.md or AGENTS.md and you have no ~/.claude/CLAUDE.md.</div>'
     : st === 'done' ? (rules.length ? group(rules) : `<div class="muted">The change follows the rules in ${esc(c.rulesFile)}.</div>`)
     : st === 'running' ? `<div class="muted">Claude is checking the change against ${esc(c.rulesFile)}…</div>`
     : `${st === 'error' ? `<div class="warn">The check failed: ${esc(c.rulesState.error)}</div>` : ''}<button class="ghost" data-rulescheck>Check the change against ${esc(c.rulesFile)}</button>`;
   const note = `<div class="muted">Only problems on lines this change added. Old code is not checked.${c.uses?.length ? ` The project's own tool settings win over diffmap's: ${c.uses.map(u => `<code>${esc(u)}</code>`).join(', ')}.` : ''}${c.canFix ? '' : ' Fix works only for a local worktree, not for a PR or a commit range.'}</div>`;
   const fx = c.fixing ?? {}, last = fx.running ? `<div class="fixst">Claude is fixing ${fx.running} problem${fx.running > 1 ? 's' : ''}…</div>` : fx.last ? `<div class="fixst">Last fix: ${esc(fx.last)}</div>` : '';
   const ignNote = nIgn ? `<div class="muted">${nIgn} ignored. <a data-unignore>Show them again</a></div>` : '';
-  return `${note}${last}${ignNote}${tools}<div class="tourq">Your written rules (${esc(c.rulesFile ?? 'none')})${st === 'done' ? ' · ' + rules.length : ''}</div>${rulesPart}`;
+  return `${note}${last}${ignNote}${tools}<div class="tourq">Written rules (${esc(c.rulesFile ?? 'none')}; the project's win)${st === 'done' ? ' · ' + rules.length : ''}</div>${rulesPart}`;
 }
 async function runRulesCheck() {
   await api('/api/rules-check?' + new URLSearchParams(P()), {}, { method: 'POST' }).catch(e => alert(e.message));

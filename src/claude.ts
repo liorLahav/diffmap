@@ -143,7 +143,8 @@ export const rulesJob = (key: string) => cache.rules?.[key] ? { state: 'done' as
 export function checkRules(key: string, rulesFile: string, rules: string, code: string) {
   if (!enabled || ruleJobs.get(key)?.state === 'running' || cache.rules?.[key]) return;
   ruleJobs.set(key, { state: 'running' });
-  const prompt = `These are the rules this repository sets for its code (from ${rulesFile}):
+  const prompt = `These are the rules for code in this repository (from ${rulesFile}). Project rules come from the repository; "your rules" are the developer's own.
+When a project rule and one of your rules disagree, the project rule wins: do not report the conflicting rule of yours. Use your rules only where they do not conflict.
 <rules>
 ${rules}
 </rules>
@@ -152,12 +153,12 @@ Below is a code change. Lines start with "+" (added), "-" (removed) or " " (cont
 List every place where an ADDED line breaks one of the rules above. Only rules that apply to code (skip workflow rules like "commit often").
 Do not report style a linter would catch unless a rule names it. Do not invent rules.
 ${STE}
-Return ONLY JSON: [{"path": "...", "line": 12, "rule": "the rule, quoted short", "message": "what breaks it, one sentence"}]. Return [] if nothing breaks a rule.
+Return ONLY JSON: [{"path": "...", "line": 12, "rule": "the rule, quoted short", "from": "project" or "yours", "message": "what breaks it, one sentence"}]. Return [] if nothing breaks a rule.
 
 ${code}`;
   ask(prompt).then(text => {
     const arr = JSON.parse(/\[[\s\S]*\]/.exec(text)?.[0] ?? '[]');
-    (cache.rules ??= {})[key] = (Array.isArray(arr) ? arr : []).filter(h => h && typeof h.path === 'string').map(h => ({ path: h.path, line: Number(h.line) || 0, rule: String(h.rule ?? ''), message: String(h.message ?? '') }));
+    (cache.rules ??= {})[key] = (Array.isArray(arr) ? arr : []).filter(h => h && typeof h.path === 'string').map(h => ({ path: h.path, line: Number(h.line) || 0, rule: (h.from === 'yours' ? 'yours: ' : '') + String(h.rule ?? ''), message: String(h.message ?? '') }));
     save();
     ruleJobs.delete(key);
   }).catch(e => ruleJobs.set(key, { state: 'error', error: String(e.message ?? e) }));
