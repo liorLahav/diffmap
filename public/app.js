@@ -215,17 +215,17 @@ const short = (s, n = 70) => (s && s.length > n ? s.slice(0, n - 1) + '…' : s 
 // ---------- the diagram: how the code works, before any code. Claude's in plain words (a fix: old path red, new path green),
 // else one drawn from the call graph. Click a box to read its code below.
 mermaid.initialize({ startOnLoad: false, theme: 'base', securityLevel: 'loose', flowchart: { htmlLabels: true, curve: 'basis', useMaxWidth: true, nodeSpacing: 28, rankSpacing: 38, padding: 12 },
-  themeVariables: { fontSize: '13.5px', fontFamily: "'Segoe UI', system-ui, sans-serif", background: '#181818', primaryColor: '#24272d', primaryTextColor: '#e8e8e8', primaryBorderColor: '#454b55', lineColor: '#6e7681', edgeLabelBackground: '#181818', tertiaryColor: '#181818' } });
+  themeVariables: { fontSize: '14px', fontFamily: "Outfit, system-ui, sans-serif", background: '#201f19', primaryColor: '#313029', primaryTextColor: '#dfdedb', primaryBorderColor: '#4a483f', lineColor: '#7a776c', edgeLabelBackground: '#201f19', tertiaryColor: '#201f19' } });
 const ML = s => String(s ?? '').replace(/"/g, "'").replace(/[<>]/g, '').replace(/#/g, '♯');
 const SHAPE = { start: ['(["', '"])'], decision: ['{{"', '"}}'], data: ['[("', '")]'], screen: ['[/"', '"/]'], outside: ['>"', '"]'], step: ['["', '"]'] };
 const DEFS = `
 classDef new fill:#173d24,stroke:#3fb950,stroke-width:2px,color:#e6ffec
 classDef chg fill:#1d2f4d,stroke:#3794ff,stroke-width:2px,color:#e6f0ff
-classDef same fill:#262626,stroke:#5a5a5a,color:#c8c8c8
+classDef same fill:#313029,stroke:#625f55,color:#c9c8c2
 classDef rem fill:#3d1717,stroke:#f85149,stroke-width:2px,stroke-dasharray:6 4,color:#ffd7d5
 classDef data fill:#2e2b1d,stroke:#a89f6b,color:#f0ead0
-classDef start fill:#0f2a45,stroke:#3794ff,stroke-width:1.5px,color:#e6f0ff
-classDef step fill:#24272d,stroke:#454b55,color:#e8e8e8
+classDef start fill:#1c2540,stroke:#7d9cf0,stroke-width:1.5px,color:#e8edff
+classDef step fill:#313029,stroke:#4a483f,color:#dfdedb
 classDef decision fill:#33291a,stroke:#c9963a,color:#f5e6c8
 classDef screen fill:#12302c,stroke:#3aa893,color:#dcfff7
 classDef outside fill:#12302c,stroke:#3aa893,color:#dcfff7`;
@@ -384,7 +384,7 @@ async function renderStep(cur, flat) {
   const ps = paths(), p = ps[cur.pi], u = U(cur.id), k = flat.indexOf(cur);
   const link = id => { const x = flat.find(s => s.id === id); return x ? `<a data-step="${x.pi}.${x.si}">${esc(U(id).name)}</a>` : `<span>${esc(U(id)?.name ?? id)}</span>`; };
   const from = Object.values(S.review.units).filter(x => x.calls.includes(u.id)), to = u.calls.filter(id => U(id));
-  const nav = `<div class="stepnav"><button class="ghost" ${k ? `data-step="${flat[k - 1].pi}.${flat[k - 1].si}"` : 'disabled'}>← Back</button><span class="muted">${k + 1} of ${flat.length}</span>${k < flat.length - 1 ? `<button data-step="${flat[k + 1].pi}.${flat[k + 1].si}">Next →</button>` : '<a class="btn" href="#/todo">Done: go to To do →</a>'}</div>`;
+  const nav = `<div class="stepnav"><button class="ghost" ${k ? `data-step="${flat[k - 1].pi}.${flat[k - 1].si}"` : 'disabled'}>Back</button><span class="muted">${k + 1} of ${flat.length}</span>${k < flat.length - 1 ? `<button data-step="${flat[k + 1].pi}.${flat[k + 1].si}">Next step</button>` : '<a class="btn" href="#/todo">Go to To do</a>'}</div>`;
   const risks = cur.si === 0 && p.f ? [p.f.risk, ...staticRisks(p.f.facts)].filter(Boolean) : [];
   $('#stepv').innerHTML = `
     ${cur.si === 0 && p.f?.ai ? `<div class="pathsum">${esc(p.f.ai)}</div>` : ''}
