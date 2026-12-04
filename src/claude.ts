@@ -38,7 +38,8 @@ function askFull(prompt: string, o: { cwd?: string; model?: string; args?: strin
       clearTimeout(timer);
       let j: { is_error?: boolean; result?: string; session_id?: string } | undefined;
       try { j = JSON.parse(out); } catch { /* not json */ }
-      if (code || j?.is_error) return rej(new Error(String(j?.result ?? (err || out).slice(0, 400) ?? `claude exited ${code}`)));
+      // an error with no text (login expired, rate limit, no credit) came back as a raw JSON dump: say it in words
+      if (code || j?.is_error) return rej(new Error(j?.result ? String(j.result) : j ? 'Claude Code answered with an error and no text. Run `claude` in a terminal to check the login and limits.' : (err || out).trim().slice(0, 300) || `claude exited with code ${code}`));
       res({ result: j?.result ?? out, session: j?.session_id });
     });
     p.stdin.end(prompt);

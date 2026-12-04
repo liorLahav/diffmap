@@ -105,7 +105,7 @@ setInterval(() => loadWorktrees(), 15000);
 function prItems(repo, wt) {
   const p = S.prs[repo];
   if (!p) return '';
-  if (p.error) return `<div class="prerr" title="${esc(p.error)}">PRs: ${esc(p.error.slice(0, 60))}</div>`;
+  if (p.error) return ''; // one line for all repos, at the top
   const mine = (x) => S.meLogin && x.author.toLowerCase() === S.meLogin.toLowerCase();
   const list = (p.prs ?? []).filter(x => !S.minePRs || mine(x));
   const hidden = (p.prs ?? []).length - list.length;
@@ -137,7 +137,8 @@ function renderSide() {
   const active = S.wts.filter(w => w.changes || w.ahead || w.path === S.wt || S.prs[w.repo]?.prs?.some(x => !S.minePRs || x.author.toLowerCase() === S.meLogin.toLowerCase()));
   const clean = S.wts.filter(w => !active.includes(w));
   const anyPR = Object.values(S.prs).some(p => p.prs?.length);
-  $('#wts').innerHTML = (anyPR ? `<div class="prfilter"><span>Pull requests</span><button class="ghost ${S.minePRs ? 'on' : ''}" data-prmine="1" title="PRs opened by ${esc(S.meLogin || '?')}">Mine</button><button class="ghost ${S.minePRs ? '' : 'on'}" data-prmine="0">All</button>
+  const err = Object.values(S.prs).find(p => p.error)?.error;
+  $('#wts').innerHTML = (err ? `<div class="prerr" title="${esc(err)}">Some pull requests did not load (hover for why)</div>` : '') + (anyPR ? `<div class="prfilter"><span>Pull requests</span><button class="ghost ${S.minePRs ? 'on' : ''}" data-prmine="1" title="PRs opened by ${esc(S.meLogin || '?')}">Mine</button><button class="ghost ${S.minePRs ? '' : 'on'}" data-prmine="0">All</button>
     ${S.minePRs ? `<input id="meLogin" value="${esc(S.meLogin)}" placeholder="your GitHub login" title="Your GitHub login. Change it if it is wrong.">` : ''}</div>` : '') + group(active, true) + (clean.length ? `<details class="clean"><summary>No changes (${clean.length})</summary>${group(clean)}</details>` : '');
   $('#roots').innerHTML = S.roots.map(r => `<div><span>${esc(r)}</span><a data-rmroot="${esc(r)}" title="remove">✕</a></div>`).join('');
 }
@@ -213,25 +214,34 @@ const short = (s, n = 70) => (s && s.length > n ? s.slice(0, n - 1) + '…' : s 
 
 // ---------- the diagram: how the code works, before any code. Claude's in plain words (a fix: old path red, new path green),
 // else one drawn from the call graph. Click a box to read its code below.
-mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'loose', flowchart: { htmlLabels: true, curve: 'basis', useMaxWidth: false, nodeSpacing: 34, rankSpacing: 44 }, themeVariables: { fontSize: '14px', fontFamily: "'Segoe UI', system-ui, sans-serif" } });
+mermaid.initialize({ startOnLoad: false, theme: 'base', securityLevel: 'loose', flowchart: { htmlLabels: true, curve: 'basis', useMaxWidth: true, nodeSpacing: 28, rankSpacing: 38, padding: 12 },
+  themeVariables: { fontSize: '13.5px', fontFamily: "'Segoe UI', system-ui, sans-serif", background: '#181818', primaryColor: '#24272d', primaryTextColor: '#e8e8e8', primaryBorderColor: '#454b55', lineColor: '#6e7681', edgeLabelBackground: '#181818', tertiaryColor: '#181818' } });
 const ML = s => String(s ?? '').replace(/"/g, "'").replace(/[<>]/g, '').replace(/#/g, '♯');
-const SHAPE = { start: ['(["', '"])'], decision: ['{"', '"}'], data: ['[("', '")]'], screen: ['[/"', '"/]'], outside: ['>"', '"]'], step: ['["', '"]'] };
+const SHAPE = { start: ['(["', '"])'], decision: ['{{"', '"}}'], data: ['[("', '")]'], screen: ['[/"', '"/]'], outside: ['>"', '"]'], step: ['["', '"]'] };
 const DEFS = `
 classDef new fill:#173d24,stroke:#3fb950,stroke-width:2px,color:#e6ffec
 classDef chg fill:#1d2f4d,stroke:#3794ff,stroke-width:2px,color:#e6f0ff
 classDef same fill:#262626,stroke:#5a5a5a,color:#c8c8c8
 classDef rem fill:#3d1717,stroke:#f85149,stroke-width:2px,stroke-dasharray:6 4,color:#ffd7d5
-classDef data fill:#3a3520,stroke:#dcdcaa,color:#f5f5dc`;
+classDef data fill:#2e2b1d,stroke:#a89f6b,color:#f0ead0
+classDef start fill:#0f2a45,stroke:#3794ff,stroke-width:1.5px,color:#e6f0ff
+classDef step fill:#24272d,stroke:#454b55,color:#e8e8e8
+classDef decision fill:#33291a,stroke:#c9963a,color:#f5e6c8
+classDef screen fill:#12302c,stroke:#3aa893,color:#dcfff7
+classDef outside fill:#12302c,stroke:#3aa893,color:#dcfff7`;
 const unitFor = n => U(n.unit) ? n.unit : n.code && Object.values(S.review.units).find(u => u.change && (u.name === n.code || u.name.endsWith('.' + n.code) || n.code.endsWith('.' + u.name)))?.id;
+// colour by change only when old and new mix (a fix, an edit). All new: green everywhere is noise, so colour by what the box is
+const changeColours = d => !!d && [...d.nodes, ...d.edges].some(x => x.state === 'removed' || x.state === 'same' || x.state === 'changed');
 const ST = s => s === 'removed' ? 'rem' : s === 'new' || s === 'added' ? 'new' : s === 'changed' ? 'chg' : 'same';
 function diagramSrc(r) {
   const lines = ['flowchart TD'], clicks = {}, links = [];
   const d = r.diagram;
   if (d) {
     const id = new Map(d.nodes.map((n, i) => [n.id, 'n' + i]));
+    const mixed = changeColours(d);
     d.nodes.forEach((n, i) => {
       const [a, b] = SHAPE[n.type] ?? SHAPE.step;
-      lines.push(`n${i}${a}${ML(n.label)}${n.code ? `<br/><span class='dcode'>${ML(n.code)}</span>` : ''}${b}:::${ST(n.state)}`);
+      lines.push(`n${i}${a}${ML(n.label)}${n.code ? `<br/><span class='dcode'>${ML(n.code)}</span>` : ''}${b}:::${mixed ? ST(n.state) : SHAPE[n.type] ? n.type : 'step'}`);
       const u = unitFor(n); if (u) clicks['n' + i] = u;
     });
     d.edges.forEach(e => { lines.push(`${id.get(e.from)} ${e.state === 'removed' ? '-.->' : e.state === 'new' ? '==>' : '-->'}${e.label ? `|"${ML(e.label)}"|` : ''} ${id.get(e.to)}`); links.push(e.state); });
@@ -242,14 +252,14 @@ function diagramSrc(r) {
     for (const p of paths().filter(p => !p.affected && !p.loose)) {
       if (ids.size > 30) break;
       let start = null;
-      if (p.kind === 'route' || p.kind === 'async') start = node('E' + p.title, `(["${ML(p.title)}"])`, 'same');
+      if (p.kind === 'route' || p.kind === 'async') start = node('E' + p.title, `(["${ML(p.title)}"])`, 'start');
       const stack = [];
       for (const s of p.steps) {
         const u = U(s.id);
         stack.length = s.d;
         const parent = stack.filter(Boolean).at(-1) ?? start;
         if (!u.change && s.d) continue; // unchanged helpers stay out of the picture
-        const n = node('U' + s.id, `["${ML(u.name.split('.').pop())}<br/><span class='dcode'>${ML(u.file.split('/').pop())}</span>"]`, ST(u.change), s.id);
+        const n = node('U' + s.id, `["${ML(u.name.split('.').pop())}<br/><span class='dcode'>${ML(u.file.split('/').pop())}</span>"]`, u.change === 'changed' ? 'chg' : 'step', s.id);
         if (parent) edge(parent, n);
         stack[s.d] = n;
         for (const f of uniqFacts(u.facts.filter(x => x.kind === 'db' || x.kind === 'publish' || x.kind === 'http')))
@@ -258,6 +268,7 @@ function diagramSrc(r) {
     }
     if (!ids.size) return null;
   }
+  if (d && !changeColours(d)) links.length = 0; // all new: plain arrows
   links.forEach((st, k) => { if (st === 'removed') lines.push(`linkStyle ${k} stroke:#f85149,stroke-width:2px`); if (st === 'new') lines.push(`linkStyle ${k} stroke:#3fb950,stroke-width:2.5px`); });
   return { src: lines.join('\n') + DEFS, clicks };
 }
@@ -287,7 +298,7 @@ function diagramHtml(r) {
     : st === 'error' ? `Claude could not draw it: ${r.diagramState.error}` : c?.enabled ? 'Drawn from the code. Claude draws it in plain words when it summarizes (Settings).' : 'Drawn from the code.';
   return `<section class="dgm">
     <div class="dgmhead"><h2>${d?.kind === 'fix' ? 'What was wrong, and the fix' : 'How it works'}</h2>
-      <span class="dleg">${d && [...d.nodes, ...d.edges].some(n => n.state === 'removed') ? '<span class="lg rem">old way (gone now)</span>' : ''}<span class="lg new">new</span><span class="lg chg">changed</span><span class="lg same">unchanged</span></span></div>
+      ${changeColours(d) ? `<span class="dleg">${[...d.nodes, ...d.edges].some(n => n.state === 'removed') ? '<span class="lg rem">old way (gone now)</span>' : ''}<span class="lg new">new</span><span class="lg chg">changed</span><span class="lg same">unchanged</span></span>` : ''}</div>
     ${d?.summary ? `<p class="dsum">${esc(d.summary)}</p>` : ''}${d?.before ? `<p class="dbefore"><b>Before:</b> ${esc(d.before)}</p>` : ''}
     <div id="dgm" class="diagram"></div>
     <div class="muted dnote">Click a box to read its code.${note ? ' ' + esc(note) : ''}</div></section>`;
