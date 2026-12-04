@@ -451,7 +451,7 @@ async function codeHtml(rows, lang, effects, shorts, path, snipLint) {
   // all-new code: green everywhere is noise, so only the gutter stays green and colour is left for meaning
   const allNew = rows.every(r => r.t === '+');
   const ch = rows.filter(r => r.t !== ' ' && r.i != null);
-  const bar = path && !snipLint ? `<div class="codebar">${ch.length ? `<button class="ghost" data-explain>${ch.some(r => S.en.has(path + ':' + r.i)) ? 'English shown' : 'Explain each line in English'}</button>` : ''}<button class="ghost" data-ask>Ask Claude about this</button></div>` : '';
+  const bar = path && !snipLint ? `<div class="codebar"><span class="muted pshint">Hover a line: pseudo-code</span>${ch.length ? `<button class="ghost" data-explain>${ch.some(r => S.en.has(path + ':' + r.i)) ? 'English shown' : 'Explain each line in English'}</button>` : ''}<button class="ghost" data-ask>Ask Claude about this</button></div>` : '';
   return `<div class="code${allNew ? ' allnew' : ''}" data-path="${esc(path ?? '')}">${bar}${rows.map((r, i) => {
     const fx = effectOf(r, effects);
     let lt = r.t !== '-' && r.n ? (snipLint ?? S.lint.get(path))?.[r.n]?.filter(x => !isIgnored({ ...x, path })) : null;
@@ -645,6 +645,42 @@ function staticRisks(facts) {
   return out;
 }
 
+
+// ---------- hover a line: it reads as pseudo-code. Rest on a block ~0.4s and Claude rewrites its lines once (cached) ----------
+const PSEUDO = new Map(); // path:rowIndex -> pseudo-code
+async function loadPseudo(code) {
+  if (code.dataset.ps) return;
+  code.dataset.ps = 'loading'; code.classList.add('psload');
+  const path = code.dataset.path, is = [...code.querySelectorAll('.ln[data-i]')].map(l => +l.dataset.i);
+  try {
+    const { lines } = await api('/api/lines?' + new URLSearchParams(P()), {}, { method: 'POST', body: JSON.stringify({ path, from: Math.min(...is), to: Math.max(...is), pseudo: true }) });
+    for (const [i, t] of Object.entries(lines)) PSEUDO.set(path + ':' + i, t);
+    code.dataset.ps = 'done';
+  } catch (e) { code.dataset.ps = 'error'; code.title = 'Pseudo-code failed: ' + e.message; }
+  code.classList.remove('psload');
+  if (S.hoverLn?.closest('.code') === code) showPseudo(S.hoverLn);
+}
+function showPseudo(ln) {
+  const code = ln.closest('.code'), t = PSEUDO.get(code.dataset.path + ':' + ln.dataset.i), src = ln.querySelector('.src');
+  if (!t || !src || src.dataset.code != null) return;
+  src.dataset.code = src.innerHTML;
+  const indent = /^\s*/.exec(src.textContent)[0];
+  src.innerHTML = `${indent}<span class="pseudo">${esc(t)}</span>`;
+}
+function hidePseudo(ln) {
+  const src = ln?.querySelector('.src');
+  if (src?.dataset.code != null) { src.innerHTML = src.dataset.code; delete src.dataset.code; }
+}
+document.addEventListener('mouseover', e => {
+  const ln = e.target.closest?.('.code .ln[data-i]');
+  if (ln === S.hoverLn) return;
+  hidePseudo(S.hoverLn); S.hoverLn = ln;
+  clearTimeout(S.psT);
+  if (!ln || !getSelection().isCollapsed) return;
+  const code = ln.closest('.code');
+  if (code.dataset.ps === 'done') showPseudo(ln);
+  else if (!code.dataset.ps && S.review?.claude?.enabled) S.psT = setTimeout(() => loadPseudo(code), 400);
+});
 
 // ---------- English for each changed line ----------
 async function explainBlock(code) {

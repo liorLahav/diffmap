@@ -448,3 +448,13 @@ a { color: var(--accent); }
 .diagram .edgeLabel, .diagram .edgeLabel p, .diagram .edgeLabel span { background: #201f19 !important; }
 .diagram .edgeLabel rect { fill: #201f19 !important; }
 #view > *, .stepv > * { animation-duration: 200ms; animation-timing-function: cubic-bezier(.22, 1, .36, 1); }
+/* hover a line: its pseudo-code in place of the code */
+.ln .src .pseudo { font-family: var(--font-text); font-size: 14px; color: #e9d9a6; }
+.ln:has(.pseudo) { background-color: color-mix(in oklab, #e9d9a6 7%, transparent) !important; }
+.code.psload .ln:hover .src { opacity: .55; }
+.code.psload .ln:hover::after { content: 'Claude is writing pseudo-code…'; position: sticky; right: 0; margin-left: auto; padding: 0 10px; font: 13px var(--font-text); color: var(--muted); }
+.codebar { align-items: center; }
+.codebar .pshint { margin-right: auto; font-size: 13px; }
+.ln:has(.pseudo) .fxtag, .ln:has(.pseudo) .linttag { display: none; }
+.codebar .pshint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.codebar button { flex: none; }

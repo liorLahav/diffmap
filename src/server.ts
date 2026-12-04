@@ -298,11 +298,11 @@ createServer(async (req, res) => {
     }
     if (url.pathname === '/api/lines' && req.method === 'POST') {
       // English for each changed line in rows [from, to] of a file
-      const { path, from, to } = JSON.parse(await readBody(req));
+      const { path, from, to, pseudo } = JSON.parse(await readBody(req));
       const v = fileView(r, wt, path);
       if (!v) return send(res, 404, { error: 'file not in this change' });
       const rows = v.rows.slice(from, to + 1);
-      const got = await explainLines(path, rows);
+      const got = await explainLines(path, rows, !!pseudo);
       return send(res, 200, { lines: Object.fromEntries(Object.entries(got).map(([i, t]) => [from + Number(i), t])) });
     }
     if (url.pathname === '/api/chat' && req.method === 'POST') {

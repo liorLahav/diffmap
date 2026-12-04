@@ -141,14 +141,22 @@ const sha = (x: string) => createHash('sha1').update(x).digest('hex');
 const trivial = (s: string) => /^\s*[{}()[\];,]*\s*$/.test(s);
 
 /** One English sentence per changed (+/-) line. Returns text by row index; trivial lines are skipped. */
-export async function explainLines(path: string, rows: { t: string; s: string }[]): Promise<Record<number, string>> {
+export async function explainLines(path: string, rows: { t: string; s: string }[], pseudo = false): Promise<Record<number, string>> {
   cache.lines ??= {};
-  const key = (i: number) => sha(path + '\n' + rows[i].t + rows[i].s.trim());
-  const want = rows.map((_r, i) => i).filter(i => rows[i].t !== ' ' && !trivial(rows[i].s));
+  const key = (i: number) => sha((pseudo ? 'pseudo\n' : '') + path + '\n' + rows[i].t + rows[i].s.trim());
+  // pseudo-code: every line you can hover (unchanged ones too); English: only the changed ones
+  const want = rows.map((_r, i) => i).filter(i => (pseudo || rows[i].t !== ' ') && !trivial(rows[i].s));
   const missing = want.filter(i => !cache.lines![key(i)]);
   if (missing.length) {
     const code = rows.map((r, i) => `${String(i).padStart(3)} ${r.t === ' ' ? ' ' : r.t} ${r.s}`).join('\n');
-    const prompt = `Explain each listed line of this code change to a developer who does not know this code.
+    const prompt = pseudo ? `Rewrite each listed line of this code as pseudo-code that a developer who does not know this code reads at a glance.
+Say what the line MEANS here, in plain words and the names of things in this app (gig, worker, squadron), not the syntax or the types.
+Keep the shape: "if … then", "for each …", "return …", "save … to …", "ask … for …". No indentation, only the words.
+Max 10 words a line. Lines with "-" were removed: say what they did. Skip a line that only opens or closes a block.
+Return ONLY JSON: {"<line number>": "pseudo-code", ...} for lines ${missing.join(', ')}.
+
+File: ${path}
+${code}` : `Explain each listed line of this code change to a developer who does not know this code.
 "+" lines were added, "-" lines were removed. For a removed line, say what it did before.
 Say what the line does and why it matters here, not the syntax. Max 15 words each.
 ${STE}
