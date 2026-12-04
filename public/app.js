@@ -193,6 +193,7 @@ function renderTop() {
     <div class="title">${w ? `${esc(w.repo)} <span class="branch">${esc(w.branch)}</span>` : ''}</div>
     ${r ? `<span class="stats" title="${esc(r.base.label)}">${r.stats.files} files <span class="a">+${r.stats.add}</span> <span class="d">−${r.stats.del}</span></span>` : ''}
     <span class="spacer"></span>${pill}
+    <button class="ghost" data-goto-open title="Any function, file or DB table in the repo (Ctrl+P)">Go to… <span class="muted">Ctrl+P</span></button>
     <button class="ghost" data-ask-repo>Ask Claude</button>
     <details class="settings"${open}><summary>Settings</summary><div class="menu">
       <label>Compare to <input id="base" value="${esc(S.base)}" placeholder="auto (main)" title="Empty = merge-base with main + uncommitted work. A branch name = merge-base with it. a..b = commit range."></label>
@@ -604,18 +605,20 @@ async function renderFiles(path) {
   const body = $('#fbody');
   if (fd.error || !fd.loaded) { body.innerHTML = `<div class="empty">${esc(fd.error ?? (meta?.binary ? 'Binary file.' : 'Generated / lock file: not loaded.'))}</div>`; return; }
   if (S.fileMode === 'diff') return showMonaco(body, fd);
+  // a jump to a line (Ctrl+click, Ctrl+P) opens the block that holds it, even in an unchanged file
+  const line = +new URLSearchParams(location.hash.split('?')[1] ?? '').get('line'), at = line ? fd.rows.findIndex(x => x.t !== '-' && x.n === line) : -1;
   const parts = await Promise.all(fd.blocks.map(async (b, i) => {
-    if (b.hidden) return '';
+    if (b.hidden && !(at >= b.from && at <= b.to)) return '';
     const u = b.unit && U(b.unit);
     const key = `blk:${path}:${b.unit ?? i}`;
     const rows = fd.rows.slice(b.from, b.to + 1);
-    const open = b.code ? !S.open.has('closed:' + key) : S.open.has(key);
+    const open = (at >= b.from && at <= b.to) || (b.code ? !S.open.has('closed:' + key) : S.open.has(key));
     if (open) return `${b.code ? '' : `<div class="collapse" data-open="${esc(key)}">▾ fold</div>`}${await codeHtml(rows, fd.lang, fd.effects, fd.shorts, fd.path)}`;
     return foldHtml(b.code ? 'closed:' + key : key, u ? (u.sig || u.name) : b.label, u ? say(u) : '', rows.length, b.changed);
   }));
   body.innerHTML = `<div class="box">${parts.join('')}</div>`;
-  const line = +new URLSearchParams(location.hash.split('?')[1] ?? '').get('line');
-  if (line) [...body.querySelectorAll('.ln')].find(el => el.children[1].textContent === String(line))?.scrollIntoView({ block: 'center' });
+  const el = line && [...body.querySelectorAll('.ln')].find(el => el.children[1].textContent === String(line));
+  if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('jumped'); }
 }
 
 let diffEditor;
@@ -1043,3 +1046,41 @@ async function savePrompt() {
 // a re-render (live updates) must not close the box or drop what you typed
 document.addEventListener('toggle', e => { if (e.target.classList?.contains('myprompt')) S.promptOpen = e.target.open; }, true);
 document.addEventListener('input', e => { if (e.target.id === 'reviewPrompt') S.promptDraft = e.target.value; });
+
+// ---------- Ctrl+P: go to any function, file or DB table in the repo (read-only, like an IDE). Ctrl+click works in what it opens ----------
+let gotoHits = [], gotoSel = 0, gotoT;
+function openGoto() {
+  if (!S.review) return;
+  let box = $('#goto');
+  if (!box) {
+    box = Object.assign(document.createElement('div'), { id: 'goto' });
+    box.innerHTML = '<div class="gotobox"><input id="gotoin" placeholder="Go to a function, file or DB table (whole repo)…" autocomplete="off"><div id="gotolist"></div><div class="muted gotohint">↑↓ to pick · Enter to open · Esc to close · a table name lists every function that touches it</div></div>';
+    document.body.append(box);
+    box.addEventListener('mousedown', e => { if (e.target === box) closeGoto(); });
+    $('#gotoin').addEventListener('input', e => { clearTimeout(gotoT); gotoT = setTimeout(() => gotoSearch(e.target.value), 120); });
+  }
+  box.classList.add('on'); $('#gotoin').select(); $('#gotoin').focus();
+}
+const closeGoto = () => $('#goto')?.classList.remove('on');
+async function gotoSearch(q) {
+  const j = await api('/api/goto', { ...P(), q }, { quiet: true }).catch(() => ({ hits: [] }));
+  if ($('#gotoin').value !== q) return; // typed on: an older answer
+  gotoHits = j.hits; gotoSel = 0; gotoDraw();
+}
+const GOTOMK = { db: '⛁', fn: 'ƒ', file: '▤' };
+function gotoDraw() {
+  $('#gotolist').innerHTML = gotoHits.map((h, i) => `<div class="gotoh ${i === gotoSel ? 'on' : ''}" data-goto="${i}"><span class="gk ${h.type}">${GOTOMK[h.type]}</span>
+    <b>${esc(h.name)}</b>${h.fn ? ` <span class="muted">in ${esc(h.fn)}</span>` : ''}<span class="spacer"></span>${h.changed ? '<span class="chg">in this change</span>' : ''}<span class="muted gp">${esc(h.file)}${h.line ? ':' + h.line : ''}</span></div>`).join('')
+    || ($('#gotoin').value.trim() ? '<div class="muted gotoh">Nothing found.</div>' : '');
+  $('#gotolist .on')?.scrollIntoView({ block: 'nearest' });
+}
+function gotoOpen(i) { const h = gotoHits[i]; if (!h) return; closeGoto(); goFile(h.file, h.line || undefined); }
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') { e.preventDefault(); return openGoto(); }
+  if (!$('#goto.on')) return;
+  if (e.key === 'Escape') closeGoto();
+  else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); gotoSel = Math.max(0, Math.min(gotoHits.length - 1, gotoSel + (e.key === 'ArrowDown' ? 1 : -1))); gotoDraw(); }
+  else if (e.key === 'Enter') { e.preventDefault(); gotoOpen(gotoSel); }
+});
+document.addEventListener('click', e => { const g = e.target.closest('[data-goto]'); if (g) gotoOpen(+g.dataset.goto); });
+document.addEventListener('click', e => { if (e.target.closest('[data-goto-open]')) openGoto(); });

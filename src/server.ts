@@ -347,6 +347,19 @@ createServer(async (req, res) => {
       const v = fileView(r, wt, q.get('path') ?? '');
       return v ? send(res, 200, v) : send(res, 404, { error: 'file not in this change' });
     }
+    if (url.pathname === '/api/goto') {
+      // Ctrl+P: any function, file or DB table in the whole repo, not only the change. A table lists every function that touches it
+      const s = (q.get('q') ?? '').toLowerCase().trim();
+      if (!s) return send(res, 200, { hits: [] });
+      const score = (n: string) => { const l = n.toLowerCase(), i = l.indexOf(s); return i < 0 ? -1 : (l === s ? 0 : i === 0 || l[i - 1] === '.' ? 1 : 2); };
+      const units = [...r.files.values()].flatMap(f => f.units).filter(u => u.kind !== 'imports' && u.kind !== 'other');
+      const fns = units.map(u => ({ u, sc: score(u.name) })).filter(x => x.sc >= 0).sort((a, b) => a.sc - b.sc || a.u.name.length - b.u.name.length).slice(0, 25)
+        .map(({ u }) => ({ type: 'fn', name: u.name, file: u.file, line: u.start, changed: r.diff.has(u.file) }));
+      const files = [...r.files.keys()].filter(p => p.toLowerCase().includes(s)).slice(0, 10).map(p => ({ type: 'file', name: p, file: p, line: 0, changed: r.diff.has(p) }));
+      const db = units.flatMap(u => u.facts.filter(f => (f.kind === 'db' || f.kind === 'migration') && f.target.toLowerCase().includes(s))
+        .map(f => ({ type: 'db', name: `${f.op ? f.op + ' ' : ''}${f.target}`, fn: u.name, file: u.file, line: f.line, changed: r.diff.has(u.file) }))).slice(0, 40);
+      return send(res, 200, { hits: [...db, ...fns, ...files] });
+    }
     if (url.pathname === '/api/def') {
       // Ctrl+click: where a name is defined. ponytail: matched by name over the parsed repo, not a type checker; ranks this file, then the file it imports from
       const name = q.get('name') ?? '', from = q.get('from') ?? '', of = q.get('of') ?? '';
