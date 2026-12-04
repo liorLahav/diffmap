@@ -7,7 +7,8 @@ import { dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 
 const CACHE_FILE = fileURLToPath(new URL('../.cache/summaries-ste.json', import.meta.url));
-interface Cache { units: Record<string, string>; flows: Record<string, string>; risks: Record<string, string>; headlines: Record<string, string>; lines?: Record<string, string>; rules?: Record<string, RuleHit[]> }
+export interface Diagram { kind: string; summary: string; before: string; nodes: { id: string; label: string; type: string; code: string; unit: string; state: string }[]; edges: { from: string; to: string; label: string; state: string }[] }
+interface Cache { diagrams?: Record<string, Diagram>; units: Record<string, string>; flows: Record<string, string>; risks: Record<string, string>; headlines: Record<string, string>; lines?: Record<string, string>; rules?: Record<string, RuleHit[]> }
 export interface RuleHit { path: string; line: number; rule: string; message: string }
 export const cache: Cache = (() => {
   try { return JSON.parse(readFileSync(CACHE_FILE, 'utf8')); } catch { return { units: {}, flows: {}, risks: {}, headlines: {} }; }
@@ -92,6 +93,44 @@ export function summarize(jobKey: string, req: Request) {
     save();
     jobs.set(jobKey, { state: 'idle', version: job.version + 1 });
   }).catch(e => jobs.set(jobKey, { state: 'error', error: String(e.message ?? e), version: job.version + 1 }));
+}
+
+/** A plain-words diagram of how the changed code works; for a fix, the old path and the new path in one picture. One call per change, cached. */
+const diagramJobs = new Map<string, { state: 'running' | 'error'; error?: string }>();
+export const diagramJob = (key: string) => cache.diagrams?.[key] ? { state: 'done' as const } : diagramJobs.get(key) ?? { state: 'idle' as const };
+export function drawDiagram(key: string, code: string) {
+  if (!enabled || diagramJobs.get(key)?.state === 'running' || cache.diagrams?.[key]) return;
+  diagramJobs.set(key, { state: 'running' });
+  const prompt = `You draw a diagram of a code change for a developer who has NOT read the code. They must understand what the code does from the picture alone.
+Draw how the code runs, step by step: from what starts it (a user action, an API call, a job, an event) to where it ends (data saved, a screen, an answer, an outside service).
+First decide the kind of change:
+- "feature": new behaviour. Draw the new flow. Steps that existed before are "same", new ones "new", edited ones "changed".
+- "fix": a bug fix. Draw the OLD path and the NEW path in ONE diagram. Steps and arrows that do not happen any more are "removed". New ones are "new". The reader must see where the old way went wrong.
+- "refactor": the same behaviour with a new structure. Show the old structure as "removed" and the new one as "new".
+Rules:
+- 4 to 14 nodes. Leave out small helpers. One node per real step.
+- label: plain words, max 7 words, what happens ("Picks a random squadron"). No code names in labels.
+- code: the function name for this step, or "". unit: the unit id from the list below when one matches, else "".
+- type: "start" (what starts it), "step", "decision" (a check that splits the path; label the arrows "yes"/"no" or the case), "data" (a store, table, list in memory), "screen" (what the user sees), "outside" (another service).
+${STE}
+Return ONLY JSON, no prose:
+{"kind":"feature|fix|refactor","summary":"one sentence: what the picture shows","before":"for a fix: one sentence, what went wrong before; else \"\"","nodes":[{"id":"a","label":"...","type":"step","code":"","unit":"","state":"new|changed|same|removed"}],"edges":[{"from":"a","to":"b","label":"max 4 words or \"\"","state":"new|same|removed"}]}
+
+The change ("+" added, "-" removed, " " unchanged). Each unit starts with "### <unit id>":
+${code}`;
+  ask(prompt).then(text => {
+    const j = JSON.parse(/\{[\s\S]*\}/.exec(text)?.[0] ?? '{}');
+    const str = (x: unknown) => typeof x === 'string' ? x : '';
+    const nodes = (Array.isArray(j.nodes) ? j.nodes : []).filter((n: { id?: unknown }) => typeof n?.id === 'string').slice(0, 30)
+      .map((n: Record<string, unknown>) => ({ id: str(n.id), label: str(n.label), type: str(n.type), code: str(n.code), unit: str(n.unit), state: str(n.state) }));
+    const ids = new Set(nodes.map((n: { id: string }) => n.id));
+    const edges = (Array.isArray(j.edges) ? j.edges : []).filter((e: { from?: string; to?: string }) => ids.has(e?.from) && ids.has(e?.to)).slice(0, 60)
+      .map((e: Record<string, unknown>) => ({ from: str(e.from), to: str(e.to), label: str(e.label), state: str(e.state) }));
+    if (!nodes.length) throw new Error('Claude returned no diagram');
+    (cache.diagrams ??= {})[key] = { kind: str(j.kind), summary: str(j.summary), before: str(j.before), nodes, edges };
+    save();
+    diagramJobs.delete(key);
+  }).catch(e => diagramJobs.set(key, { state: 'error', error: String(e.message ?? e) }));
 }
 
 const STE = `Write in ASD-STE100 Simplified Technical English: max 20 words per sentence, one idea per sentence, active voice, present tense, simple common words, no filler.`;

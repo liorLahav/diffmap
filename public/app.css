@@ -320,3 +320,21 @@ details.more > summary:hover { color: var(--bright); }
 .step .sname .cls { color: var(--muted); }
 .step.on .sname .cls { color: #9fc4e8; }
 .codebar button { white-space: nowrap; }
+
+/* the diagram: first thing on Flow */
+.dgm { margin: 0 0 28px; }
+.dgmhead { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; margin-bottom: 8px; }
+.dleg { display: flex; gap: 12px; font-size: 12px; color: var(--muted); }
+.lg::before { content: ''; display: inline-block; width: 12px; height: 10px; margin-right: 5px; border-radius: 2px; border: 2px solid; vertical-align: -1px; }
+.lg.new::before { background: #173d24; border-color: #3fb950; } .lg.chg::before { background: #1d2f4d; border-color: #3794ff; }
+.lg.same::before { background: #262626; border-color: #5a5a5a; } .lg.rem::before { background: #3d1717; border-color: #f85149; border-style: dashed; }
+.dsum { margin: 0 0 6px; font-size: 14.5px; max-width: 900px; }
+.dbefore { margin: 0 0 8px; padding: 6px 12px; max-width: 900px; border-radius: var(--r); background: #3d1717; color: #ffd7d5; font-size: 14px; }
+.diagram { background: #181818; border: 1px solid var(--line); border-radius: var(--r); padding: 18px; overflow: auto; max-height: 75vh; }
+.diagram svg { max-width: none !important; height: auto; display: block; margin: 0 auto; }
+.diagram .dcode { opacity: .65; }
+.diagram g.node.dlink { cursor: pointer; }
+.diagram g.node.dlink:hover rect, .diagram g.node.dlink:hover polygon, .diagram g.node.dlink:hover path { filter: brightness(1.35); }
+.dnote { margin-top: 6px; font-size: 12.5px; }
+h2.sbs { margin: 0 0 12px; }
+pre.err { color: var(--delm); white-space: pre-wrap; font-size: 11px; }

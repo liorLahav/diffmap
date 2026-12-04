@@ -211,6 +211,88 @@ function byLayer(items, key) {
 
 const short = (s, n = 70) => (s && s.length > n ? s.slice(0, n - 1) + '…' : s ?? '');
 
+// ---------- the diagram: how the code works, before any code. Claude's in plain words (a fix: old path red, new path green),
+// else one drawn from the call graph. Click a box to read its code below.
+mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'loose', flowchart: { htmlLabels: true, curve: 'basis', useMaxWidth: false, nodeSpacing: 34, rankSpacing: 44 }, themeVariables: { fontSize: '14px', fontFamily: "'Segoe UI', system-ui, sans-serif" } });
+const ML = s => String(s ?? '').replace(/"/g, "'").replace(/[<>]/g, '').replace(/#/g, '♯');
+const SHAPE = { start: ['(["', '"])'], decision: ['{"', '"}'], data: ['[("', '")]'], screen: ['[/"', '"/]'], outside: ['>"', '"]'], step: ['["', '"]'] };
+const DEFS = `
+classDef new fill:#173d24,stroke:#3fb950,stroke-width:2px,color:#e6ffec
+classDef chg fill:#1d2f4d,stroke:#3794ff,stroke-width:2px,color:#e6f0ff
+classDef same fill:#262626,stroke:#5a5a5a,color:#c8c8c8
+classDef rem fill:#3d1717,stroke:#f85149,stroke-width:2px,stroke-dasharray:6 4,color:#ffd7d5
+classDef data fill:#3a3520,stroke:#dcdcaa,color:#f5f5dc`;
+const unitFor = n => U(n.unit) ? n.unit : n.code && Object.values(S.review.units).find(u => u.change && (u.name === n.code || u.name.endsWith('.' + n.code) || n.code.endsWith('.' + u.name)))?.id;
+const ST = s => s === 'removed' ? 'rem' : s === 'new' || s === 'added' ? 'new' : s === 'changed' ? 'chg' : 'same';
+function diagramSrc(r) {
+  const lines = ['flowchart TD'], clicks = {}, links = [];
+  const d = r.diagram;
+  if (d) {
+    const id = new Map(d.nodes.map((n, i) => [n.id, 'n' + i]));
+    d.nodes.forEach((n, i) => {
+      const [a, b] = SHAPE[n.type] ?? SHAPE.step;
+      lines.push(`n${i}${a}${ML(n.label)}${n.code ? `<br/><span class='dcode'>${ML(n.code)}</span>` : ''}${b}:::${ST(n.state)}`);
+      const u = unitFor(n); if (u) clicks['n' + i] = u;
+    });
+    d.edges.forEach(e => { lines.push(`${id.get(e.from)} ${e.state === 'removed' ? '-.->' : e.state === 'new' ? '==>' : '-->'}${e.label ? `|"${ML(e.label)}"|` : ''} ${id.get(e.to)}`); links.push(e.state); });
+  } else {
+    // ponytail: drawn from the call graph: changed functions and what starts them, capped at 30 boxes
+    const ids = new Map(), node = (k, text, cls, unit) => { if (!ids.has(k)) { const n = 'n' + ids.size; ids.set(k, n); lines.push(`${n}${text}:::${cls}`); if (unit) clicks[n] = unit; } return ids.get(k); };
+    const edge = (a, b, label) => { if (a !== b && !lines.includes(`${a} --> ${b}`)) { lines.push(`${a} -->${label ? `|"${ML(label)}"|` : ''} ${b}`); links.push(''); } };
+    for (const p of paths().filter(p => !p.affected && !p.loose)) {
+      if (ids.size > 30) break;
+      let start = null;
+      if (p.kind === 'route' || p.kind === 'async') start = node('E' + p.title, `(["${ML(p.title)}"])`, 'same');
+      const stack = [];
+      for (const s of p.steps) {
+        const u = U(s.id);
+        stack.length = s.d;
+        const parent = stack.filter(Boolean).at(-1) ?? start;
+        if (!u.change && s.d) continue; // unchanged helpers stay out of the picture
+        const n = node('U' + s.id, `["${ML(u.name.split('.').pop())}<br/><span class='dcode'>${ML(u.file.split('/').pop())}</span>"]`, ST(u.change), s.id);
+        if (parent) edge(parent, n);
+        stack[s.d] = n;
+        for (const f of uniqFacts(u.facts.filter(x => x.kind === 'db' || x.kind === 'publish' || x.kind === 'http')))
+          edge(n, node('R' + f.kind + f.target, f.kind === 'db' ? `[("${ML(f.target)}")]` : f.kind === 'http' ? `>"${ML(f.target)}"]` : `[/"${ML(f.target)}"/]`, 'data'), f.kind === 'db' ? (f.op === 'write' ? 'writes' : 'reads') : f.kind === 'publish' ? 'sends' : 'calls');
+      }
+    }
+    if (!ids.size) return null;
+  }
+  links.forEach((st, k) => { if (st === 'removed') lines.push(`linkStyle ${k} stroke:#f85149,stroke-width:2px`); if (st === 'new') lines.push(`linkStyle ${k} stroke:#3fb950,stroke-width:2.5px`); });
+  return { src: lines.join('\n') + DEFS, clicks };
+}
+let mmId = 0;
+async function drawDiagram(el, r) {
+  const g = diagramSrc(r);
+  if (!g) { el.innerHTML = '<div class="muted">No functions changed, so there is nothing to draw. See Files.</div>'; return; }
+  try { const { svg } = await mermaid.render('mm' + (++mmId), g.src); el.innerHTML = svg; }
+  catch (e) { el.innerHTML = `<pre class="err">${esc(e.message)}</pre>`; return; }
+  el.querySelectorAll('g.node').forEach(n => {
+    const m = /flowchart-(n\d+)-\d+$/.exec(n.id), id = m && g.clicks[m[1]];
+    if (!id) return;
+    n.classList.add('dlink');
+    n.addEventListener('click', () => openUnit(id));
+  });
+}
+// a box -> its step below (or its file when it is on no path)
+function openUnit(id) {
+  const x = flatSteps().find(s => s.id === id);
+  if (!x) { const u = U(id); return goFile(u.file, u.start); }
+  selectStep(`${x.pi}.${x.si}`);
+  $('.fp')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+function diagramHtml(r) {
+  const d = r.diagram, st = r.diagramState?.state, c = r.claude;
+  const note = d ? '' : st === 'running' || c?.state === 'running' ? 'Claude is drawing this in plain words…'
+    : st === 'error' ? `Claude could not draw it: ${r.diagramState.error}` : c?.enabled ? 'Drawn from the code. Claude draws it in plain words when it summarizes (Settings).' : 'Drawn from the code.';
+  return `<section class="dgm">
+    <div class="dgmhead"><h2>${d?.kind === 'fix' ? 'What was wrong, and the fix' : 'How it works'}</h2>
+      <span class="dleg">${d && [...d.nodes, ...d.edges].some(n => n.state === 'removed') ? '<span class="lg rem">old way (gone now)</span>' : ''}<span class="lg new">new</span><span class="lg chg">changed</span><span class="lg same">unchanged</span></span></div>
+    ${d?.summary ? `<p class="dsum">${esc(d.summary)}</p>` : ''}${d?.before ? `<p class="dbefore"><b>Before:</b> ${esc(d.before)}</p>` : ''}
+    <div id="dgm" class="diagram"></div>
+    <div class="muted dnote">Click a box to read its code.${note ? ' ' + esc(note) : ''}</div></section>`;
+}
+
 // ---------- Flow: the code in the order it runs ----------
 // One path per entry point (route, job/event). Code with no entry point: one path per function that nothing else in the change calls,
 // followed call by call. Left: the paths, one step per function. Right: the code of the step you picked. ← → walk every step.
@@ -277,14 +359,15 @@ async function renderFlowPage(key) {
     ${p.steps.map((s, si) => { const u = U(s.id), n = problemsIn(u, ign), on = cur && cur.pi === pi && cur.si === si;
       return `<a class="step${on ? ' on' : ''}${u.change ? '' : ' same'}" data-step="${pi}.${si}" style="--d:${Math.min(s.d, 6)}"><span class="sn">${s.d ? '↳' : '●'}</span><span class="sname" title="${esc(u.name)} · ${esc(u.file)}">${u.name.includes('.') ? `<span class="cls">${esc(u.name.slice(0, u.name.lastIndexOf('.') + 1))}</span>` : ''}${esc(u.name.split('.').pop())}</span>${n ? `<span class="pb" title="${n} problem${n > 1 ? 's' : ''} to look at">${n}</span>` : ''}${uniqFacts(u.facts.filter(x => x.kind !== 'route' && x.kind !== 'trigger')).slice(0, 2).map(x => `<span class="sfx c-${x.kind}">${esc(factText(x))}</span>`).join('')}</a>`; }).join('')}</div>`;
   const main = ps.filter(p => !p.affected), aff = ps.filter(p => p.affected);
-  $('#view').innerHTML = `${about(r)}
+  $('#view').innerHTML = `${about(r)}${diagramHtml(r)}
+    <h2 class="sbs">Step by step through the code</h2>
     <div class="fp"><nav class="paths">
       ${main.length ? '' : '<div class="muted">No functions changed. See Files.</div>'}
       ${ps.map((p, pi) => p.affected ? '' : pathHtml(p, pi)).join('')}
       ${aff.length ? `<details class="more"${cur && ps[cur.pi].affected ? ' open' : ''}><summary>${aff.length} old entry point${aff.length > 1 ? 's' : ''} that now run changed code</summary>${ps.map((p, pi) => p.affected ? pathHtml(p, pi) : '').join('')}</details>` : ''}
       ${rest.length ? `<a class="restf" href="#/files/">+ ${rest.length} other changed file${rest.length > 1 ? 's' : ''} (no functions: ${esc([...new Set(rest.map(f => (LAYER[f.layer] ?? LAYER.other)[1]))].join(', '))})</a>` : ''}
     </nav><section class="stepv" id="stepv"></section></div>`;
-  if (cur) await renderStep(cur, flat);
+  await Promise.all([drawDiagram($('#dgm'), r), cur && renderStep(cur, flat)]);
 }
 async function renderStep(cur, flat) {
   const ps = paths(), p = ps[cur.pi], u = U(cur.id), k = flat.indexOf(cur);

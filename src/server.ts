@@ -10,7 +10,7 @@ import { scanWorktrees, resolveBase, signature, collectDiff, listSource, NOISE }
 import type { Worktree, DiffFile } from './git.ts';
 import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, layerOf, isCode, isTest } from './analyze.ts';
 import type { FileInfo, Flow, Row, Block } from './analyze.ts';
-import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat, checkRules, rulesJob, fixFinding, fixJob } from './claude.ts';
+import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat, checkRules, rulesJob, fixFinding, fixJob, drawDiagram, diagramJob } from './claude.ts';
 import { checksFor, checks as checksState, rulesOf } from './checks.ts';
 import type { CheckRun } from './checks.ts';
 import { buildTasks } from './tasks.ts';
@@ -37,7 +37,7 @@ interface Review {
   skims: Map<string, { blocks: Block[]; unitRows: Record<string, [number, number]> }>;
   claudeReq: Parameters<typeof summarize>[1];
   unitKeys: Map<string, string>; flowKeys: Map<string, string>;
-  run: CheckRun; local: boolean; rulesKey?: string; rulesFile?: string; rulesCode?: string; rulesText?: string;
+  run: CheckRun; local: boolean; rulesKey?: string; rulesFile?: string; rulesCode?: string; rulesText?: string; diagramKey?: string; diagramCode: string;
 }
 const reviews = new Map<string, Review>();
 const parsed = new Map<string, { key: string; info: FileInfo }>();
@@ -131,6 +131,12 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
       reqUnits.push({ key: k, name: u.name, file: u.file, code: rowsText(slice.slice(0, 80)) + (slice.length > 80 ? '\n  …' : '') });
     }
   }
+  // the diagram sees every changed function's diff (old lines too), keyed by unit id so its boxes can open the code
+  const diagramCode = [...changed].flatMap(p => { const rows = diff.get(p)!.rows!, sk = skims.get(p)!;
+    return files.get(p)!.units.filter(u => u.change && sk.unitRows[u.id] && u.kind !== 'imports').map(u => { const r = sk.unitRows[u.id]; return `### ${u.id}\n${rowsText(rows.slice(r[0], r[1] + 1).slice(0, 120))}`; }); })
+    .concat([...diff.values()].filter(d => d.status === 'D' && d.rows && analyzable(d.path)).map(d => `### (deleted file) ${d.path}\n${rowsText(d.rows!.slice(0, 120))}`))
+    .join('\n\n').slice(0, 120_000);
+  const diagramKey = diagramCode ? sha1('diagram\n' + diagramCode) : undefined;
   const flowKey = (f: Flow) => sha1(f.id + f.units.map(id => unitKey.get(id) ?? byId.get(id)!.hash).join());
   const claudeReq = {
     headlineKey: sig.split(':')[0], units: reqUnits,
@@ -177,7 +183,7 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
     checks: { rulesFile: rules?.file, canFix: local },
     notes: notes ? { goal: notes.goal, decisions: notes.decisions ?? [], questions: notes.questions ?? [], stale } : notesError ? { error: notesError } : undefined,
   };
-  const review = { sig, model, diff, files, skims, claudeReq, run, local, rulesKey, rulesFile: rules?.file, rulesCode, rulesText: rules?.text, unitKeys: unitKey, flowKeys: new Map(flows.map(f => [f.id, flowKey(f)])) };
+  const review = { sig, model, diagramKey, diagramCode, diff, files, skims, claudeReq, run, local, rulesKey, rulesFile: rules?.file, rulesCode, rulesText: rules?.text, unitKeys: unitKey, flowKeys: new Map(flows.map(f => [f.id, flowKey(f)])) };
   reviews.set(key, review);
   return review;
 }
@@ -189,10 +195,11 @@ function withClaude(key: string, r: Review) {
   for (const f of m.flows as { ai?: string; risk?: string; id: string }[]) { f.ai = cache.flows[r.flowKeys.get(f.id)!]; f.risk = cache.risks?.[r.flowKeys.get(f.id)!]; }
   for (const [id, k] of r.unitKeys) if (m.units[id]) m.units[id].ai = cache.units[k];
   const job = jobOf(key);
-  const missing = r.claudeReq.units.filter(u => !cache.units[u.key]).length + r.claudeReq.flows.filter(f => !cache.flows[f.key]).length
+  const d = r.diagramKey ? { diagram: cache.diagrams?.[r.diagramKey], diagramState: diagramJob(r.diagramKey) } : {};
+  const missing = (r.diagramKey && !cache.diagrams?.[r.diagramKey] ? 1 : 0) + r.claudeReq.units.filter(u => !cache.units[u.key]).length + r.claudeReq.flows.filter(f => !cache.flows[f.key]).length
     + (cache.headlines[r.claudeReq.headlineKey] ? 0 : 1);
   const checks = { ...(m as unknown as { checks: object }).checks, state: r.run.state, tools: r.run.tools, uses: r.run.uses, findings: r.run.findings.map(f => withCode(r, f)), fixing: fixJob(r.model.wt as string), rules: r.rulesKey ? cache.rules?.[r.rulesKey]?.map(f => withCode(r, f)) : undefined, rulesState: r.rulesKey ? rulesJob(r.rulesKey) : undefined };
-  return { ...m, checks, claude: { ...job, version: job.version * 1000 + checksState.version, enabled: claudeEnabled, missing } };
+  return { ...m, ...d, checks, claude: { ...job, version: job.version * 1000 + checksState.version, enabled: claudeEnabled, missing } };
 }
 
 /** a finding plus the code around it (diff rows: 2 before, 2 after, removed lines too), so the list can show where and why */
@@ -256,6 +263,7 @@ createServer(async (req, res) => {
     if (!local(req.headers.host) || !local(origin)) return send(res, 403, { error: 'forbidden host/origin' });
     if (url.pathname === '/') return serveStatic(res, join(ROOT, 'public'), 'index.html');
     if (url.pathname.startsWith('/vs/')) return serveStatic(res, join(ROOT, 'node_modules/monaco-editor/min/vs'), url.pathname.slice(4));
+    if (url.pathname === '/mermaid.min.js') return serveStatic(res, join(ROOT, 'node_modules/mermaid/dist'), 'mermaid.min.js');
     if (!url.pathname.startsWith('/api/')) return serveStatic(res, join(ROOT, 'public'), url.pathname.slice(1));
 
     if (url.pathname === '/api/worktrees') return send(res, 200, { roots: config.roots, worktrees: await getWorktrees(q.has('force')) });
@@ -326,7 +334,7 @@ Question: ${message}`;
       checkRules(r.rulesKey, r.rulesFile!, r.rulesText!, r.rulesCode!);
       return send(res, 200, rulesJob(r.rulesKey));
     }
-    if (url.pathname === '/api/summarize' && req.method === 'POST') { summarize(key, r.claudeReq); return send(res, 200, jobOf(key)); }
+    if (url.pathname === '/api/summarize' && req.method === 'POST') { summarize(key, r.claudeReq); if (r.diagramKey) drawDiagram(r.diagramKey, r.diagramCode); return send(res, 200, jobOf(key)); }
     send(res, 404, { error: 'not found' });
   } catch (e) {
     const err = e as Error & { code?: number };
