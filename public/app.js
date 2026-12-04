@@ -413,7 +413,7 @@ async function codeHtml(rows, lang, effects, shorts, path) {
   const bar = path ? `<div class="codebar">${ch.length ? `<button class="ghost" data-explain>${ch.some(r => S.en.has(path + ':' + r.i)) ? 'English shown' : 'Explain each line in English'}</button>` : ''}<button class="ghost" data-ask>Ask Claude about this</button></div>` : '';
   return `<div class="code${allNew ? ' allnew' : ''}" data-path="${esc(path ?? '')}">${bar}${rows.map((r, i) => {
     const fx = effectOf(r, effects), lt = r.t !== '-' && r.n ? S.lint.get(path)?.[r.n] : null;
-    return `<div class="ln t${r.t === ' ' ? 's' : r.t === '+' ? 'a' : 'd'}${fx ? ' fxl fx-' + fx.cls : ''}${lt ? ' haslint' : ''}"${r.i != null ? ` data-i="${r.i}"` : ''}><span class="no">${r.o ?? ''}</span><span class="no">${r.n ?? ''}</span><span class="mk">${r.t === ' ' ? '' : r.t}</span><span class="src">${markCuts(lines[i] ?? '', r.cut)}</span>${lt ? lt.map(x => `<span class="linttag ${x.source}" title="${esc(x.message)}">${x.source === 'rules' ? '✎' : '⚠'} ${esc(x.rule)}</span>`).join('') : ''}${fx ? `<span class="fxtag">${esc(fx.tag)}</span>` : ''}</div>${enHtml(path, r)}${lt ? `<div class="en lintmsg">${lt.map(x => `<div><span class="enmk">${x.source === 'rules' ? '✎' : '⚠'}</span>${esc(x.message)}</div>`).join('')}</div>` : ''}`;
+    return `<div class="ln t${r.t === ' ' ? 's' : r.t === '+' ? 'a' : 'd'}${fx ? ' fxl fx-' + fx.cls : ''}${lt ? ' haslint' : ''}"${r.i != null ? ` data-i="${r.i}"` : ''}><span class="no">${r.o ?? ''}</span><span class="no">${r.n ?? ''}</span><span class="mk">${r.t === ' ' ? '' : r.t}</span><span class="src">${markCuts(lines[i] ?? '', r.cut)}</span>${lt ? lt.map(x => `<span class="linttag ${x.tool}" title="${esc(x.message)}">${TOOLMK[x.tool] ?? '⚠'} ${esc(x.rule)}</span>`).join('') : ''}${fx ? `<span class="fxtag">${esc(fx.tag)}</span>` : ''}</div>${enHtml(path, r)}${lt ? `<div class="en lintmsg">${lt.map(x => `<div><span class="enmk">${TOOLMK[x.tool] ?? '⚠'}</span><span class="lmsg"><b>${esc(TOOLS[x.tool] ?? x.tool)}:</b> ${esc(x.message)}</span>${fixBtn({ ...x, path, line: r.n })}</div>`).join('')}</div>` : ''}`;
   }).join('')}</div>`;
 }
 const foldHtml = (key, sig, what, n, changed) => `<div class="fold ${changed ? 'changed' : ''}" data-open="${esc(key)}" title="click to show the code">
@@ -560,21 +560,47 @@ function tourSteps() {
   return steps;
 }
 const goTour = i => go('#/tour/' + i);
-// static checks on added lines: Biome lint + the repo's own written rules (CLAUDE.md / AGENTS.md, via Claude)
+// static checks: what the change made (added lines / changed files). Each finding has a Fix button (Claude Code edits the worktree).
+const TOOLS = { biome: 'Lint (Biome)', tsc: 'Types (tsc)', knip: 'Unused code (Knip)', jscpd: 'Copy-paste (jscpd)', semgrep: 'Security (Semgrep)', rules: 'Your written rules' };
+const TOOLMK = { rules: '✎', jscpd: '⧉', semgrep: '⛨', knip: '∅', tsc: 'T' };
+const FIXES = []; // ponytail: findings by index for the Fix buttons; grows per render, small
+const fixState = new Map(); // finding key -> 'running' | answer
+const fkey = f => `${f.tool}|${f.path}|${f.line}|${f.rule}`;
+function fixBtn(f) {
+  if (!S.review?.checks?.canFix) return '';
+  const st = fixState.get(fkey(f));
+  if (st === 'running') return '<span class="fixst">Claude is fixing…</span>';
+  if (st) return `<span class="fixst" title="${esc(st)}">✓ ${esc(st.slice(0, 90))}</span>`;
+  return `<button class="ghost fixbtn" data-fix="${FIXES.push(f) - 1}">Fix</button>`;
+}
+async function fixIt(i, btn) {
+  const f = FIXES[i], k = fkey(f);
+  fixState.set(k, 'running'); btn.outerHTML = '<span class="fixst">Claude is fixing…</span>';
+  const r = await api('/api/fix?' + new URLSearchParams(P()), {}, { method: 'POST', body: JSON.stringify(f) }).catch(e => ({ ok: false, answer: e.message }));
+  fixState.set(k, (r.ok ? '' : 'Failed: ') + r.answer);
+  S.files.clear(); await loadReview(); route(true); // the file changed: reload it and the checks
+}
 function checksHtml(r) {
-  const c = r.checks ?? {}, lint = c.lint ?? [], rules = c.rules ?? [];
-  const byRule = {};
-  lint.forEach(f => (byRule[f.rule] ??= []).push(f));
-  const loc = f => `<a data-file="${esc(f.path)}" data-line="${f.line}">${esc(f.path.split('/').pop())}:${f.line}</a>`;
-  const lintPart = lint.length ? Object.entries(byRule).sort((a, b) => b[1].length - a[1].length).map(([rule, fs]) => `<div class="chk"><span class="linttag">⚠ ${esc(rule)}</span> <b>${fs.length}×</b> ${esc(fs[0].message)}<div class="chklocs">${fs.slice(0, 12).map(loc).join(' ')}${fs.length > 12 ? ` +${fs.length - 12}` : ''}</div></div>`).join('')
-    : '<div class="muted">Biome found no problems on the added lines.</div>';
-  const st = c.rulesState?.state;
+  const c = r.checks ?? {}, all = [...(c.findings ?? []), ...(c.rules ?? []).map(h => ({ ...h, tool: 'rules' }))];
+  const loc = f => `<span class="chkloc"><a data-file="${esc(f.path)}" data-line="${f.line}">${esc(f.path.split('/').pop())}:${f.line}</a> ${fixBtn(f)}</span>`;
+  const group = fs => {
+    const byRule = {};
+    fs.forEach(f => (byRule[f.rule] ??= []).push(f));
+    return Object.entries(byRule).sort((a, b) => b[1].length - a[1].length).map(([rule, fs]) => `<div class="chk"><span class="linttag ${fs[0].tool}">${TOOLMK[fs[0].tool] ?? '⚠'} ${esc(rule)}</span> <b>${fs.length}×</b> ${esc(fs[0].message)}<div class="chklocs">${fs.slice(0, 12).map(loc).join('')}${fs.length > 12 ? ` +${fs.length - 12}` : ''}</div></div>`).join('');
+  };
+  const tools = ['biome', 'tsc', 'semgrep', 'jscpd', 'knip'].map(t => {
+    const fs = all.filter(f => f.tool === t), st = c.tools?.[t];
+    const why = !st ? (c.state === 'running' ? 'running…' : '') : /^\d+ found$/.test(st) ? '' : st;
+    return `<div class="tourq">${TOOLS[t]} · ${why ? `<span class="muted">${esc(why)}</span>` : fs.length}</div>${fs.length ? group(fs) : ''}`;
+  }).join('');
+  const st = c.rulesState?.state, rules = all.filter(f => f.tool === 'rules');
   const rulesPart = !c.rulesFile ? '<div class="muted">This repo has no CLAUDE.md or AGENTS.md, so there are no written rules to check.</div>'
-    : st === 'done' ? (rules.length ? rules.map(h => `<div class="chk"><span class="linttag rules">✎ ${esc(h.rule)}</span> ${esc(h.message)} <div class="chklocs">${loc(h)}</div></div>`).join('') : `<div class="muted">The change follows the rules in ${esc(c.rulesFile)}.</div>`)
+    : st === 'done' ? (rules.length ? group(rules) : `<div class="muted">The change follows the rules in ${esc(c.rulesFile)}.</div>`)
     : st === 'running' ? `<div class="muted">Claude is checking the change against ${esc(c.rulesFile)}…</div>`
     : `${st === 'error' ? `<div class="warn">The check failed: ${esc(c.rulesState.error)}</div>` : ''}<button class="ghost" data-rulescheck>Check the change against ${esc(c.rulesFile)}</button>`;
-  return `<div class="tourq">Lint (Biome) on added lines · ${lint.length}</div>${lintPart}
-    <div class="tourq">Your written rules (${esc(c.rulesFile ?? 'none')})${st === 'done' ? ' · ' + rules.length : ''}</div>${rulesPart}`;
+  const note = c.canFix ? '' : '<div class="muted">Fix buttons work only for a local worktree, not for a PR or a commit range.</div>';
+  const fx = c.fixing ?? {}, last = fx.running ? `<div class="fixst">Claude is fixing ${fx.running} problem${fx.running > 1 ? 's' : ''}…</div>` : fx.last ? `<div class="fixst">✓ Last fix: ${esc(fx.last)}</div>` : '';
+  return `${note}${last}${tools}<div class="tourq">Your written rules (${esc(c.rulesFile ?? 'none')})${st === 'done' ? ' · ' + rules.length : ''}</div>${rulesPart}`;
 }
 async function runRulesCheck() {
   await api('/api/rules-check?' + new URLSearchParams(P()), {}, { method: 'POST' }).catch(e => alert(e.message));
@@ -781,8 +807,9 @@ document.addEventListener('selectionchange', () => {
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-rulescheck],[data-prmine],[data-pr],[data-ask-repo],[data-explain],[data-ask],[data-chatnew],[data-chatclose],.ln[data-i]:not(.ts),[data-tour],[data-tourunit],[data-goto],[data-wt],[data-task],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
+  const t = e.target.closest('[data-fix],[data-rulescheck],[data-prmine],[data-pr],[data-ask-repo],[data-explain],[data-ask],[data-chatnew],[data-chatclose],.ln[data-i]:not(.ts),[data-tour],[data-tourunit],[data-goto],[data-wt],[data-task],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
   if (!t) return;
+  if (t.dataset.fix) return fixIt(+t.dataset.fix, t);
   if (t.hasAttribute('data-rulescheck')) return runRulesCheck();
   if (t.dataset.prmine) { S.minePRs = t.dataset.prmine === '1'; store.set('minePRs', S.minePRs); return renderSide(); }
   if (t.dataset.pr) return openPR(t.dataset.prwt, +t.dataset.pr, t);

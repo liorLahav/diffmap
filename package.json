@@ -18,6 +18,8 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",
     "@types/node": "^26.6.11",
+    "jscpd": "^5.4.3",
+    "knip": "^6.51.1",
     "typescript": "^7.0.2"
   }
 }

@@ -284,3 +284,9 @@ pre.err { color: var(--delm); white-space: pre-wrap; font-size: 11px; }
 .checks { max-width: 900px; }
 .chk { padding: 6px 10px; margin-bottom: 4px; background: #232324; border: 1px solid var(--line); border-radius: 4px; font-size: 13px; }
 .chklocs { margin-top: 3px; font: 12px var(--mono); display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.chkloc { display: inline-flex; align-items: center; gap: 4px; margin-right: 10px; }
+.fixbtn { padding: 0 8px !important; font-size: 11px !important; line-height: 18px; }
+.fixst { font-size: 11px; color: #89d185; }
+.en.lintmsg div .lmsg { flex: 1; }
+.linttag.jscpd, .linttag.knip { color: #d7ba7d; background: #3a3020; }
+.linttag.semgrep { color: #ff6b6b; background: #4a1a1a; }

@@ -10,9 +10,9 @@ import { scanWorktrees, resolveBase, signature, collectDiff, listSource, NOISE }
 import type { Worktree, DiffFile } from './git.ts';
 import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, isCode, isTest } from './analyze.ts';
 import type { FileInfo, Flow, Row, Block } from './analyze.ts';
-import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat, checkRules, rulesJob } from './claude.ts';
-import { lintChanged, rulesOf } from './checks.ts';
-import type { Finding } from './checks.ts';
+import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat, checkRules, rulesJob, fixFinding, fixJob } from './claude.ts';
+import { checksFor, checks as checksState, rulesOf } from './checks.ts';
+import type { CheckRun } from './checks.ts';
 import { buildTasks } from './tasks.ts';
 import { slugOf, listPRs, prInfo, fetchPR, me } from './github.ts';
 import type { Notes } from './tasks.ts';
@@ -37,7 +37,7 @@ interface Review {
   skims: Map<string, { blocks: Block[]; unitRows: Record<string, [number, number]> }>;
   claudeReq: Parameters<typeof summarize>[1];
   unitKeys: Map<string, string>; flowKeys: Map<string, string>;
-  lint: Finding[]; rulesKey?: string; rulesFile?: string; rulesCode?: string; rulesText?: string;
+  run: CheckRun; local: boolean; rulesKey?: string; rulesFile?: string; rulesCode?: string; rulesText?: string;
 }
 const reviews = new Map<string, Review>();
 const parsed = new Map<string, { key: string; info: FileInfo }>();
@@ -131,10 +131,11 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
   const slug = prN ? await slugOf(wt) : undefined;
   const pr = slug ? await prInfo(slug, +prN!).catch(() => undefined) : undefined;
   // a PR is not the working tree: session notes describe local work, so skip them
-  // checks: Biome on added lines; the repo's written rules are checked by Claude on demand
-  const lint = await lintChanged(wt, [...diff.values()].filter(d => d.rows && d.status !== 'D').map(d => ({
+  // static checks run in the background (biome, semgrep, jscpd, tsc, knip); the repo's written rules are checked by Claude on demand
+  const local = !base.to; // the diff ends at the working tree, so fixes can be written there
+  const run = checksFor(key + '|' + sig, wt, [...diff.values()].filter(d => d.rows && d.status !== 'D').map(d => ({
     path: d.path, text: newText(d.rows!), added: new Set(d.rows!.filter(x => x.t === '+').map(x => x.n!)),
-  })));
+  })), local);
   const rules = rulesOf(wt);
   const rulesCode = [...changed].map(p => diff.get(p)!.rows!.filter(x => x.t !== ' ').map(x => `${p}:${x.n ?? x.o} ${x.t} ${x.s}`).join('\n')).join('\n').slice(0, 150_000);
   const rulesKey = rules ? sha1(rules.text + rulesCode) : undefined;
@@ -149,10 +150,10 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
     headline: cache.headlines[sig.split(':')[0]],
     flows: flows.map(f => ({ ...f, ai: cache.flows[flowKey(f)], risk: cache.risks?.[flowKey(f)] })),
     units, files: fileList, tasks, pr,
-    checks: { lint, rulesFile: rules?.file },
+    checks: { rulesFile: rules?.file, canFix: local },
     notes: notes ? { goal: notes.goal, decisions: notes.decisions ?? [], questions: notes.questions ?? [], stale } : notesError ? { error: notesError } : undefined,
   };
-  const review = { sig, model, diff, files, skims, claudeReq, lint, rulesKey, rulesFile: rules?.file, rulesCode, rulesText: rules?.text, unitKeys: unitKey, flowKeys: new Map(flows.map(f => [f.id, flowKey(f)])) };
+  const review = { sig, model, diff, files, skims, claudeReq, run, local, rulesKey, rulesFile: rules?.file, rulesCode, rulesText: rules?.text, unitKeys: unitKey, flowKeys: new Map(flows.map(f => [f.id, flowKey(f)])) };
   reviews.set(key, review);
   return review;
 }
@@ -166,8 +167,8 @@ function withClaude(key: string, r: Review) {
   const job = jobOf(key);
   const missing = r.claudeReq.units.filter(u => !cache.units[u.key]).length + r.claudeReq.flows.filter(f => !cache.flows[f.key]).length
     + (cache.headlines[r.claudeReq.headlineKey] ? 0 : 1);
-  const checks = { ...(m as unknown as { checks: object }).checks, rules: r.rulesKey ? cache.rules?.[r.rulesKey] : undefined, rulesState: r.rulesKey ? rulesJob(r.rulesKey) : undefined };
-  return { ...m, checks, claude: { ...job, enabled: claudeEnabled, missing } };
+  const checks = { ...(m as unknown as { checks: object }).checks, state: r.run.state, tools: r.run.tools, findings: r.run.findings, fixing: fixJob(r.model.wt as string), rules: r.rulesKey ? cache.rules?.[r.rulesKey] : undefined, rulesState: r.rulesKey ? rulesJob(r.rulesKey) : undefined };
+  return { ...m, checks, claude: { ...job, version: job.version * 1000 + checksState.version, enabled: claudeEnabled, missing } };
 }
 
 function fileView(r: Review, wt: string, path: string) {
@@ -189,8 +190,8 @@ function fileView(r: Review, wt: string, path: string) {
   // what each line does (DB, queue, outside call…), keyed by new-file line number, for colouring
   const effects: Record<number, { kind: string; text: string }> = {};
   for (const u of r.files.get(path)?.units ?? []) for (const f of u.facts) effects[f.line] ??= { kind: f.kind, text: (f.op ? f.op + ' ' : '') + f.target };
-  const lint: Record<number, { rule: string; message: string; severity: string; source: string }[]> = {};
-  for (const f of [...r.lint, ...(r.rulesKey ? (cache.rules?.[r.rulesKey] ?? []).map(h => ({ ...h, severity: 'warning', source: 'rules' })) : [])]) if (f.path === path) (lint[f.line] ??= []).push(f);
+  const lint: Record<number, { tool: string; rule: string; message: string }[]> = {};
+  for (const f of [...r.run.findings, ...(r.rulesKey ? (cache.rules?.[r.rulesKey] ?? []).map(h => ({ ...h, tool: 'rules' })) : [])]) if (f.path === path) (lint[f.line] ??= []).push(f);
   return { path, lang, rows, ...sk, effects, lint, shorts: shortenings(path, newText(rows)), status: d?.status ?? 'same', loaded: !!rows.length || !d };
 }
 
@@ -245,7 +246,7 @@ createServer(async (req, res) => {
     }
     if (url.pathname === '/api/sig') {
       const base = await resolveBase(wt, baseSpec);
-      return send(res, 200, { sig: await liveSig(wt, base), claude: jobOf(key) });
+      return send(res, 200, { sig: await liveSig(wt, base), claude: { ...jobOf(key), version: jobOf(key).version * 1000 + checksState.version } });
     }
     const r = await buildReview(wt, baseSpec);
     if (url.pathname === '/api/review') return send(res, 200, withClaude(key, r));
@@ -277,6 +278,13 @@ ${String(context.code ?? '').slice(0, 12000)}
 Question: ${message}`;
       }
       return send(res, 200, await chat(wt, msg, session));
+    }
+    if (url.pathname === '/api/fix' && req.method === 'POST') {
+      // fix one finding with Claude Code, in this worktree (never for PRs / commit ranges)
+      if (!r.local) return send(res, 400, { error: 'Fixes need a local worktree diff (not a PR or a commit range)' });
+      const f = JSON.parse(await readBody(req));
+      if (typeof f.path !== 'string' || !r.diff.has(f.path)) return send(res, 400, { error: 'file not in this change' });
+      return send(res, 200, await fixFinding(wt, { path: f.path, line: Number(f.line) || 0, tool: String(f.tool), rule: String(f.rule), message: String(f.message) }));
     }
     if (url.pathname === '/api/rules-check' && req.method === 'POST') {
       if (!r.rulesKey) return send(res, 400, { error: 'This repo has no CLAUDE.md or AGENTS.md' });

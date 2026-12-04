@@ -160,3 +160,27 @@ ${code}`;
     ruleJobs.delete(key);
   }).catch(e => ruleJobs.set(key, { state: 'error', error: String(e.message ?? e) }));
 }
+
+/** Fix one static-check finding with Claude Code in the worktree. One fix at a time per worktree, so edits never clash. */
+const fixes = new Map<string, { chain: Promise<unknown>; running: number; last?: string }>();
+export const fixJob = (wt: string) => { const f = fixes.get(wt); return { running: f?.running ?? 0, last: f?.last }; };
+export function fixFinding(wt: string, f: { path: string; line: number; tool: string; rule: string; message: string }): Promise<{ ok: boolean; answer: string }> {
+  const slot = fixes.get(wt) ?? { chain: Promise.resolve(), running: 0 };
+  fixes.set(wt, slot);
+  slot.running++;
+  const job = slot.chain.then(() => askFull(`Fix one problem in this repository. ${STE}
+Problem found by ${f.tool} (${f.rule}) at ${f.path}:${f.line}:
+${f.message}
+
+Rules:
+- Change only what is needed to fix this problem. Do not change behaviour, names or formatting elsewhere.
+- If the right fix is to delete a leftover file or code, do it only when nothing uses it.
+- If you cannot fix it safely, change nothing and say why.
+Reply with one sentence: what you changed.`, {
+    cwd: wt,
+    args: ['--allowedTools', 'Read', 'Grep', 'Glob', 'Edit', 'MultiEdit', '--disallowedTools', 'Bash', 'Write', 'NotebookEdit', '--permission-mode', 'acceptEdits'],
+  })).then(r => ({ ok: true, answer: r.result }), e => ({ ok: false, answer: String((e as Error).message ?? e) }))
+    .finally(() => { slot.running--; });
+  slot.chain = job.then(r => { slot.last = `${f.path}:${f.line} ${f.rule}: ${r.answer}`; });
+  return job;
+}
