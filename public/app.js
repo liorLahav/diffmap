@@ -7,7 +7,7 @@ const store = {
 };
 const S = {
   en: new Map(), lint: new Map(), chat: null, pr: store.get('pr', null), prs: {}, minePRs: store.get('minePRs', true), meLogin: store.get('me', ''), wts: [], roots: [], wt: store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
-  sig: null, cv: -1, lastSigChange: 0, auto: store.get('auto', true), short: store.get('short', true), autoFired: null, fileMode: 'skim', filter: '',
+  left: store.get('left', 'map'), sig: null, cv: -1, lastSigChange: 0, auto: store.get('auto', true), short: store.get('short', true), autoFired: null, fileMode: 'skim', filter: '',
 };
 const U = id => S.review?.units[id];
 const say = u => u.note || u.ai || u.summary;
@@ -177,6 +177,7 @@ async function route(keepScroll) {
   const scroll = keepScroll && raw === lastRoute ? view.scrollTop : 0;
   lastRoute = raw;
   renderTop();
+  view.classList.remove('flowv');
   if (h.startsWith('#/files/')) await renderFiles(h.slice(8));
   else if (h.startsWith('#/todo')) renderTodo();
   else await renderFlowPage(h.startsWith('#/step/') ? h.slice(7) : '');
@@ -276,32 +277,35 @@ let mmId = 0;
 async function drawDiagram(el, r) {
   const g = diagramSrc(r);
   if (!g) { el.innerHTML = '<div class="muted">No functions changed, so there is nothing to draw. See Files.</div>'; return; }
-  try { const { svg } = await mermaid.render('mm' + (++mmId), g.src); el.innerHTML = svg; }
+  try {
+    const { svg } = await mermaid.render('mm' + (++mmId), g.src); el.innerHTML = svg;
+    // fit the pane, but never shrink the words below ~80%: a wide picture scrolls sideways instead
+    const vb = el.querySelector('svg')?.viewBox?.baseVal; if (vb?.width) el.querySelector('svg').style.minWidth = Math.round(vb.width * 0.8) + 'px';
+  }
   catch (e) { el.innerHTML = `<pre class="err">${esc(e.message)}</pre>`; return; }
   el.querySelectorAll('g.node').forEach(n => {
     const m = /flowchart-(n\d+)-\d+$/.exec(n.id), id = m && g.clicks[m[1]];
     if (!id) return;
-    n.classList.add('dlink');
+    n.classList.add('dlink'); n.dataset.unit = id;
     n.addEventListener('click', () => openUnit(id));
   });
+  markDiagram();
 }
 // a box -> its step below (or its file when it is on no path)
 function openUnit(id) {
   const x = flatSteps().find(s => s.id === id);
   if (!x) { const u = U(id); return goFile(u.file, u.start); }
   selectStep(`${x.pi}.${x.si}`);
-  $('.fp')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 function diagramHtml(r) {
   const d = r.diagram, st = r.diagramState?.state, c = r.claude;
   const note = d ? '' : st === 'running' || c?.state === 'running' ? 'Claude is drawing this in plain words…'
     : st === 'error' ? `Claude could not draw it: ${r.diagramState.error}` : c?.enabled ? 'Drawn from the code. Claude draws it in plain words when it summarizes (Settings).' : 'Drawn from the code.';
   return `<section class="dgm">
-    <div class="dgmhead"><h2>${d?.kind === 'fix' ? 'What was wrong, and the fix' : 'How it works'}</h2>
-      ${changeColours(d) ? `<span class="dleg">${[...d.nodes, ...d.edges].some(n => n.state === 'removed') ? '<span class="lg rem">old way (gone now)</span>' : ''}<span class="lg new">new</span><span class="lg chg">changed</span><span class="lg same">unchanged</span></span>` : ''}</div>
     ${d?.summary ? `<p class="dsum">${esc(d.summary)}</p>` : ''}${d?.before ? `<p class="dbefore"><b>Before:</b> ${esc(d.before)}</p>` : ''}
+    ${changeColours(d) ? `<div class="dleg">${[...d.nodes, ...d.edges].some(n => n.state === 'removed') ? '<span class="lg rem">old way (gone now)</span>' : ''}<span class="lg new">new</span><span class="lg chg">changed</span><span class="lg same">unchanged</span></div>` : ''}
     <div id="dgm" class="diagram"></div>
-    <div class="muted dnote">Click a box to read its code.${note ? ' ' + esc(note) : ''}</div></section>`;
+    <div class="muted dnote">Click a box to read its code on the right.${note ? ' ' + esc(note) : ''}</div></section>`;
 }
 
 // ---------- Flow: the code in the order it runs ----------
@@ -356,8 +360,7 @@ function selectStep(key) {
   document.querySelectorAll('.step.on').forEach(e => e.classList.remove('on'));
   const el = $(`.step[data-step="${key}"]`);
   if (el) { const d = el.closest('details'); if (d) d.open = true; el.classList.add('on'); el.scrollIntoView({ block: 'nearest' }); }
-  const view = $('#view'), top = $('.fp').offsetTop;
-  if (view.scrollTop > top) view.scrollTop = top;
+  $('#stepv').scrollTop = 0;
   return renderStep(cur, flat).then(fillSnips);
 }
 async function renderFlowPage(key) {
@@ -370,15 +373,36 @@ async function renderFlowPage(key) {
     ${p.steps.map((s, si) => { const u = U(s.id), n = problemsIn(u, ign), on = cur && cur.pi === pi && cur.si === si;
       return `<a class="step${on ? ' on' : ''}${u.change ? '' : ' same'}" data-step="${pi}.${si}" style="--d:${Math.min(s.d, 6)}"><span class="sn">${s.d ? '↳' : '●'}</span><span class="sname" title="${esc(u.name)} · ${esc(u.file)}">${u.name.includes('.') ? `<span class="cls">${esc(u.name.slice(0, u.name.lastIndexOf('.') + 1))}</span>` : ''}${esc(u.name.split('.').pop())}</span>${n ? `<span class="pb" title="${n} problem${n > 1 ? 's' : ''} to look at">${n}</span>` : ''}${uniqFacts(u.facts.filter(x => x.kind !== 'route' && x.kind !== 'trigger')).slice(0, 2).map(x => `<span class="sfx c-${x.kind}">${esc(factText(x))}</span>`).join('')}</a>`; }).join('')}</div>`;
   const main = ps.filter(p => !p.affected), aff = ps.filter(p => p.affected);
-  $('#view').innerHTML = `${about(r)}${diagramHtml(r)}
-    <h2 class="sbs">Step by step through the code</h2>
-    <div class="fp"><nav class="paths">
+  // one screen, no page scroll: what it is about on top; the picture (or the step list) left; the code of the picked step right
+  const left = S.left === 'steps' ? 'steps' : 'map';
+  $('#view').innerHTML = `${about(r)}
+    <div class="fp show-${left}"><section class="lpane">
+      <div class="ltabs"><button class="ghost${left === 'map' ? ' on' : ''}" data-left="map">${r.diagram?.kind === 'fix' ? 'What was wrong, and the fix' : 'How it works'}</button><button class="ghost${left === 'steps' ? ' on' : ''}" data-left="steps">Every step (${flat.length})</button></div>
+      <div class="lbody lmap">${diagramHtml(r)}</div>
+      <nav class="lbody paths">
       ${main.length ? '' : '<div class="muted">No functions changed. See Files.</div>'}
       ${ps.map((p, pi) => p.affected ? '' : pathHtml(p, pi)).join('')}
       ${aff.length ? `<details class="more"${cur && ps[cur.pi].affected ? ' open' : ''}><summary>${aff.length} old entry point${aff.length > 1 ? 's' : ''} that now run changed code</summary>${ps.map((p, pi) => p.affected ? pathHtml(p, pi) : '').join('')}</details>` : ''}
       ${rest.length ? `<a class="restf" href="#/files/">+ ${rest.length} other changed file${rest.length > 1 ? 's' : ''} (no functions: ${esc([...new Set(rest.map(f => (LAYER[f.layer] ?? LAYER.other)[1]))].join(', '))})</a>` : ''}
-    </nav><section class="stepv" id="stepv"></section></div>`;
-  await Promise.all([drawDiagram($('#dgm'), r), cur && renderStep(cur, flat)]);
+    </nav></section><section class="stepv" id="stepv"></section></div>`;
+  $('#view').classList.add('flowv');
+  await Promise.all([left === 'map' && drawDiagram($('#dgm'), r), cur && renderStep(cur, flat)]);
+  $('.paths .step.on')?.scrollIntoView({ block: 'nearest' });
+}
+// the left pane: the picture or every step. The picture is drawn when it is shown (it needs its real size)
+async function showLeft(which) {
+  S.left = which; store.set('left', which);
+  const fp = $('.fp'); if (!fp) return;
+  fp.classList.toggle('show-map', which === 'map'); fp.classList.toggle('show-steps', which === 'steps');
+  document.querySelectorAll('[data-left]').forEach(b => b.classList.toggle('on', b.dataset.left === which));
+  if (which === 'map' && !$('#dgm svg')) await drawDiagram($('#dgm'), S.review);
+  markDiagram();
+  $('.paths .step.on')?.scrollIntoView({ block: 'nearest' });
+}
+// the box of the function you read is marked in the picture
+function markDiagram() {
+  const id = flatSteps().find(x => location.hash === `#/step/${x.pi}.${x.si}`)?.id ?? flatSteps()[0]?.id;
+  document.querySelectorAll('#dgm g.node').forEach(n => n.classList.toggle('dsel', n.dataset.unit === id));
 }
 async function renderStep(cur, flat) {
   const ps = paths(), p = ps[cur.pi], u = U(cur.id), k = flat.indexOf(cur);
@@ -387,13 +411,14 @@ async function renderStep(cur, flat) {
   const nav = `<div class="stepnav"><button class="ghost" ${k ? `data-step="${flat[k - 1].pi}.${flat[k - 1].si}"` : 'disabled'}>Back</button><span class="muted">${k + 1} of ${flat.length}</span>${k < flat.length - 1 ? `<button data-step="${flat[k + 1].pi}.${flat[k + 1].si}">Next step</button>` : '<a class="btn" href="#/todo">Go to To do</a>'}</div>`;
   const risks = cur.si === 0 && p.f ? [p.f.risk, ...staticRisks(p.f.facts)].filter(Boolean) : [];
   $('#stepv').innerHTML = `
-    ${cur.si === 0 && p.f?.ai ? `<div class="pathsum">${esc(p.f.ai)}</div>` : ''}
     <div class="stephead"><h2>${esc(u.name)}</h2><span class="st st-${u.change ?? 'unchanged'}">${u.change ?? 'unchanged'}</span><a class="loc" data-file="${esc(u.file)}" data-line="${u.start}">${esc(u.file)}:${u.start}</a></div>
     <div class="usum">${sayMark(u)}${esc(say(u))}</div>
     ${from.length || to.length ? `<div class="nbrs">${from.length ? `<span class="muted">Called by</span> ${from.slice(0, 4).map(x => link(x.id)).join(', ')}` : ''}${from.length && to.length ? ' <span class="arr">·</span> ' : ''}${to.length ? `<span class="muted">Calls</span> ${to.slice(0, 5).map(link).join(', ')}` : ''}</div>` : ''}
+    <div id="stepcode"><div class="muted">Loading code…</div></div>
     ${risks.length ? `<div class="risks"><b>What can break it</b><ul>${risks.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
-    <div id="stepcode"><div class="muted">Loading code…</div></div>${nav}`;
+    ${cur.si === 0 && p.f?.ai ? `<details class="more pathmore"><summary>What this whole path does</summary><div class="pathsum">${esc(p.f.ai)}</div></details>` : ''}${nav}`;
   const fd = await fileData(u.file).catch(() => null), range = fd?.unitRows[u.id];
+  markDiagram();
   $('#stepcode').innerHTML = range ? await codeHtml(fd.rows.slice(range[0], range[1] + 1), fd.lang, fd.effects, fd.shorts, fd.path) : '<div class="muted">Code not available.</div>';
 }
 document.addEventListener('keydown', e => {
@@ -809,9 +834,10 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#chat.o
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-step],[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-prmine],[data-pr],[data-ask-repo],[data-explain],[data-ask],[data-chatnew],[data-chatclose],.ln[data-i]:not(.ts),[data-wt],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
+  const t = e.target.closest('[data-step],[data-left],[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-prmine],[data-pr],[data-ask-repo],[data-explain],[data-ask],[data-chatnew],[data-chatclose],.ln[data-i]:not(.ts),[data-wt],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
   if (!t) return;
   if (t.dataset.step) return selectStep(t.dataset.step);
+  if (t.dataset.left) return showLeft(t.dataset.left);
   if (t.dataset.quick) return sendChat(t.dataset.quick);
   if (t.hasAttribute('data-chatdock')) { store.set('chatDock', !$('#chat').classList.contains('dock')); return placeChat(S.chatAnchor ?? { left: innerWidth - 500, top: 80, bottom: 80 }); }
   if (t.classList.contains('no')) return pickLine(t.closest('.ln'), e.shiftKey);
