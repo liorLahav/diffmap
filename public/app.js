@@ -6,7 +6,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('dm:' + k, JSON.stringify(v)); } catch { /* private mode */ } },
 };
 const S = {
-  en: new Map(), lint: new Map(), chat: null, pr: store.get('pr', null), prs: {}, minePRs: store.get('minePRs', true), meLogin: store.get('me', ''), wts: [], roots: [], wt: store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
+  lint: new Map(), chat: null, pr: store.get('pr', null), prs: {}, minePRs: store.get('minePRs', true), meLogin: store.get('me', ''), wts: [], roots: [], wt: store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
   left: store.get('left', 'map'), sig: null, cv: -1, lastSigChange: 0, auto: store.get('auto', true), short: store.get('short', true), autoFired: null, fileMode: 'skim', filter: '',
 };
 const U = id => S.review?.units[id];
@@ -58,7 +58,7 @@ async function loadReview() {
   renderTop();
   try {
     const r = await api('/api/review', P());
-    if (S.review?.sig !== r.sig) { S.files.clear(); S.en.clear(); if (S.sig) S.lastSigChange = Date.now(); }
+    if (S.review?.sig !== r.sig) { S.files.clear(); if (S.sig) S.lastSigChange = Date.now(); }
     S.review = r; S.sig = r.sig; S.cv = r.claude.version;
   } catch (e) {
     S.review = null;
@@ -147,8 +147,8 @@ function renderSide() {
 function renderTop() {
   const w = S.wts.find(x => x.path === S.wt);
   const r = S.review, c = r?.claude;
-  const pill = !c?.enabled ? '' : c.state === 'running' ? '<span class="pill running">Claude is summarizing…</span>'
-    : c.state === 'error' ? `<span class="pill error" title="${esc(c.error)}">Claude failed (hover)</span>` : '';
+  // ponytail: no "working" pill; the about line already says when Claude is still writing. Only a failure is worth a badge
+  const pill = !c?.enabled ? '' : c.state === 'error' ? `<span class="pill error" title="${esc(c.error)}">Claude failed (hover)</span>` : '';
   const open = $('#top details.settings')?.open ? ' open' : '';
   $('#top').innerHTML = `
     <div class="title">${w ? `${esc(w.repo)} <span class="branch">${esc(w.branch)}</span>` : ''}</div>
@@ -230,13 +230,31 @@ classDef step fill:#313029,stroke:#4a483f,color:#dfdedb
 classDef decision fill:#33291a,stroke:#c9963a,color:#f5e6c8
 classDef screen fill:#12302c,stroke:#3aa893,color:#dcfff7
 classDef outside fill:#12302c,stroke:#3aa893,color:#dcfff7`;
-const unitFor = n => U(n.unit) ? n.unit : n.code && Object.values(S.review.units).find(u => u.change && (u.name === n.code || u.name.endsWith('.' + n.code) || n.code.endsWith('.' + u.name)))?.id;
+// a box -> its function: Claude's unit id, else the name in the box (the match earliest in the steps wins)
+const unitFor = n => {
+  if (U(n.unit)) return n.unit;
+  if (!n.code) return;
+  const m = u => u?.change && (u.name === n.code || u.name.endsWith('.' + n.code) || n.code.endsWith('.' + u.name));
+  return flatSteps().find(s => m(U(s.id)))?.id ?? Object.values(S.review.units).find(m)?.id;
+};
+// nothing existed before (no function changed, no code file deleted): no "old way", no fix framing, whatever the diagram says
+const allNew = r => !Object.values(r.units).some(u => u.change === 'changed') && !r.files.some(f => f.status === 'D' && !['tests', 'docs', 'generated'].includes(f.layer));
+function diagramOf(r) {
+  const d = r.diagram;
+  if (!d) return d;
+  // the picture is about new code only (each box with code is a function this change added): there was no old way either
+  const us = d.nodes.map(unitFor).filter(Boolean), newOnly = us.length && us.every(id => U(id).change === 'added');
+  if (!newOnly && !allNew(r)) return d;
+  const nodes = d.nodes.filter(n => n.state !== 'removed'), ids = new Set(nodes.map(n => n.id));
+  return { ...d, kind: d.kind === 'fix' ? 'feature' : d.kind, before: '', nodes: nodes.map(n => ({ ...n, state: 'new' })),
+    edges: d.edges.filter(e => e.state !== 'removed' && ids.has(e.from) && ids.has(e.to)).map(e => ({ ...e, state: 'new' })) };
+}
 // colour by change only when old and new mix (a fix, an edit). All new: green everywhere is noise, so colour by what the box is
 const changeColours = d => !!d && [...d.nodes, ...d.edges].some(x => x.state === 'removed' || x.state === 'same' || x.state === 'changed');
 const ST = s => s === 'removed' ? 'rem' : s === 'new' || s === 'added' ? 'new' : s === 'changed' ? 'chg' : 'same';
 function diagramSrc(r) {
   const lines = ['flowchart TD'], clicks = {}, links = [];
-  const d = r.diagram;
+  const d = diagramOf(r);
   if (d) {
     const id = new Map(d.nodes.map((n, i) => [n.id, 'n' + i]));
     const mixed = changeColours(d);
@@ -298,7 +316,7 @@ function openUnit(id) {
   selectStep(`${x.pi}.${x.si}`);
 }
 function diagramHtml(r) {
-  const d = r.diagram, st = r.diagramState?.state, c = r.claude;
+  const d = diagramOf(r), st = r.diagramState?.state, c = r.claude;
   const note = d ? '' : st === 'running' || c?.state === 'running' ? 'Claude is drawing this in plain words…'
     : st === 'error' ? `Claude could not draw it: ${r.diagramState.error}` : c?.enabled ? 'Drawn from the code. Claude draws it in plain words when it summarizes (Settings).' : 'Drawn from the code.';
   return `<section class="dgm">
@@ -315,13 +333,22 @@ const PKIND = { route: 'API', async: 'job / event', schema: 'data model', migrat
 function paths() {
   if (S.pathsOf === S.review) return S.paths;
   const r = S.review, list = [];
+  // read each function once: a function already shown on an earlier path is one grey "see above" line, not walked again
+  const shown = new Set();
   const walk = (root, allowed) => {
     const out = [], seen = new Set();
-    const go = (id, d) => { if (seen.has(id) || !allowed.has(id) || out.length >= 40) return; seen.add(id); out.push({ id, d }); for (const c of U(id)?.calls ?? []) go(c, d + 1); };
+    const go = (id, d) => {
+      if (seen.has(id) || !allowed.has(id) || out.length >= 40) return; seen.add(id);
+      if (shown.has(id)) return void out.push({ id, d, ref: true });
+      shown.add(id); out.push({ id, d }); for (const c of U(id)?.calls ?? []) go(c, d + 1);
+    };
     go(root, 0);
     return out;
   };
-  for (const f of r.flows) {
+  // in the order of the agent's tasks (the core one first), not alphabetically
+  const taskOf = f => { const i = (r.tasks ?? []).findIndex(t => t.flows?.includes(f.id)); return i < 0 ? 99 : i; };
+  const flows = [...r.flows].sort((a, b) => +(a.status === 'affected') - +(b.status === 'affected') || taskOf(a) - taskOf(b));
+  for (const f of flows) {
     const allowed = new Set(f.units), affected = f.status === 'affected';
     if (f.kind === 'route' || f.kind === 'async') list.push({ f, kind: f.kind, title: f.title, steps: walk(f.entry, allowed), affected });
     else if (f.kind === 'logic') {
@@ -333,9 +360,11 @@ function paths() {
       if (alone.length) list.push({ f, kind: 'logic', title: f.title.split('/').pop(), file: starts.length ? 'not called by the parts above' : '', steps: alone.map(id => ({ id, d: 0 })), loose: true });
     } else list.push({ f, kind: f.kind, title: f.title, steps: f.units.map(id => ({ id, d: 0 })) });
   }
-  list.sort((a, b) => +!!a.affected - +!!b.affected); // flows are already in reading order
-  S.paths = list; S.pathsOf = S.review;
-  return list;
+  for (const p of list) p.task = r.tasks?.[taskOf(p.f)];
+  // loose functions (nothing calls them, they call nothing here: data, constants, leftovers) are not steps to follow; they stay under "other changed files"
+  const out = list.some(p => !p.loose && !p.affected) ? list.filter(p => !p.loose) : list;
+  S.paths = out.filter(p => p.steps.some(s => !s.ref)); S.pathsOf = S.review;
+  return S.paths;
 }
 // problems (not ignored) inside a function: the To do items you see on this step
 function problemsIn(u, ign = ignored()) {
@@ -351,7 +380,7 @@ function about(r) {
     ${said ? `<p>${esc(said)}</p>` : c?.enabled && c.state === 'running' ? '<p class="muted">Claude is writing what this change does…</p>' : ''}
     ${r.pr ? `<details class="more"><summary>What the PR author wrote</summary>${prBlock(r.pr, true)}</details>` : ''}</div>`;
 }
-const flatSteps = () => paths().flatMap((p, pi) => p.steps.map((s, si) => ({ pi, si, ...s })));
+const flatSteps = () => paths().flatMap((p, pi) => p.steps.map((s, si) => ({ pi, si, ...s }))).filter(s => !s.ref);
 // picking a step only redraws the right side, so the path list keeps its place
 function selectStep(key) {
   const flat = flatSteps(), cur = flat.find(x => `${x.pi}.${x.si}` === key);
@@ -365,23 +394,26 @@ function selectStep(key) {
 }
 async function renderFlowPage(key) {
   const r = S.review, ps = paths(), ign = ignored(), flat = flatSteps();
-  let cur = flat.find(x => `${x.pi}.${x.si}` === key) ?? flat[0];
+  // no step picked: open the code of the picture's first box, so the picture and the code agree
+  const boxed = diagramOf(r)?.nodes.map(unitFor).find(id => flat.some(s => s.id === id));
+  let cur = flat.find(x => `${x.pi}.${x.si}` === key) ?? flat.find(s => s.id === boxed) ?? flat[0];
   const inPaths = new Set(flat.map(x => U(x.id)?.file));
   const rest = r.files.filter(f => !inPaths.has(f.path) && f.layer !== 'generated');
   const pathHtml = (p, pi) => `<div class="path${p.affected ? ' affected' : ''}">
     <div class="ptitle"><span class="pk k-${p.kind}">${esc(p.affected ? 'unchanged, runs new code' : PKIND[p.kind])}</span><span class="pname">${esc(p.title)}</span>${p.file ? `<span class="pfile">${esc(p.file)}</span>` : ''}</div>
     ${p.steps.map((s, si) => { const u = U(s.id), n = problemsIn(u, ign), on = cur && cur.pi === pi && cur.si === si;
+      if (s.ref) { const x = flat.find(y => y.id === s.id); return `<a class="step ref" ${x ? `data-step="${x.pi}.${x.si}"` : ''} style="--d:${Math.min(s.d, 6)}" title="Read on an earlier path"><span class="sn">↳</span><span class="sname">${esc(u.name.split('.').pop())}</span><span class="muted">see above</span></a>`; }
       return `<a class="step${on ? ' on' : ''}${u.change ? '' : ' same'}" data-step="${pi}.${si}" style="--d:${Math.min(s.d, 6)}"><span class="sn">${s.d ? '↳' : '●'}</span><span class="sname" title="${esc(u.name)} · ${esc(u.file)}">${u.name.includes('.') ? `<span class="cls">${esc(u.name.slice(0, u.name.lastIndexOf('.') + 1))}</span>` : ''}${esc(u.name.split('.').pop())}</span>${n ? `<span class="pb" title="${n} problem${n > 1 ? 's' : ''} to look at">${n}</span>` : ''}${uniqFacts(u.facts.filter(x => x.kind !== 'route' && x.kind !== 'trigger')).slice(0, 2).map(x => `<span class="sfx c-${x.kind}">${esc(factText(x))}</span>`).join('')}</a>`; }).join('')}</div>`;
   const main = ps.filter(p => !p.affected), aff = ps.filter(p => p.affected);
   // one screen, no page scroll: what it is about on top; the picture (or the step list) left; the code of the picked step right
   const left = S.left === 'steps' ? 'steps' : 'map';
   $('#view').innerHTML = `${about(r)}
     <div class="fp show-${left}"><section class="lpane">
-      <div class="ltabs"><button class="ghost${left === 'map' ? ' on' : ''}" data-left="map">${r.diagram?.kind === 'fix' ? 'What was wrong, and the fix' : 'How it works'}</button><button class="ghost${left === 'steps' ? ' on' : ''}" data-left="steps">Every step (${flat.length})</button></div>
+      <div class="ltabs"><button class="ghost${left === 'map' ? ' on' : ''}" data-left="map">${diagramOf(r)?.kind === 'fix' ? 'What was wrong, and the fix' : 'How it works'}</button><button class="ghost${left === 'steps' ? ' on' : ''}" data-left="steps">Every step (${flat.length})</button></div>
       <div class="lbody lmap">${diagramHtml(r)}</div>
       <nav class="lbody paths">
       ${main.length ? '' : '<div class="muted">No functions changed. See Files.</div>'}
-      ${ps.map((p, pi) => p.affected ? '' : pathHtml(p, pi)).join('')}
+      ${ps.map((p, pi) => p.affected ? '' : (p.task && p.task !== ps[pi - 1]?.task ? `<div class="taskh"><b>${esc(p.task.title)}</b>${p.task.why ? `<span class="muted">${esc(p.task.why)}</span>` : ''}</div>` : '') + pathHtml(p, pi)).join('')}
       ${aff.length ? `<details class="more"${cur && ps[cur.pi].affected ? ' open' : ''}><summary>${aff.length} old entry point${aff.length > 1 ? 's' : ''} that now run changed code</summary>${ps.map((p, pi) => p.affected ? pathHtml(p, pi) : '').join('')}</details>` : ''}
       ${rest.length ? `<a class="restf" href="#/files/">+ ${rest.length} other changed file${rest.length > 1 ? 's' : ''} (no functions: ${esc([...new Set(rest.map(f => (LAYER[f.layer] ?? LAYER.other)[1]))].join(', '))})</a>` : ''}
     </nav></section><section class="stepv" id="stepv"></section></div>`;
@@ -401,20 +433,24 @@ async function showLeft(which) {
 }
 // the box of the function you read is marked in the picture
 function markDiagram() {
-  const id = flatSteps().find(x => location.hash === `#/step/${x.pi}.${x.si}`)?.id ?? flatSteps()[0]?.id;
+  const id = S.stepId;
   document.querySelectorAll('#dgm g.node').forEach(n => n.classList.toggle('dsel', n.dataset.unit === id));
 }
 async function renderStep(cur, flat) {
   const ps = paths(), p = ps[cur.pi], u = U(cur.id), k = flat.indexOf(cur);
+  S.stepId = cur.id;
   const link = id => { const x = flat.find(s => s.id === id); return x ? `<a data-step="${x.pi}.${x.si}">${esc(U(id).name)}</a>` : `<span>${esc(U(id)?.name ?? id)}</span>`; };
   const from = Object.values(S.review.units).filter(x => x.calls.includes(u.id)), to = u.calls.filter(id => U(id));
   const nav = `<div class="stepnav"><button class="ghost" ${k ? `data-step="${flat[k - 1].pi}.${flat[k - 1].si}"` : 'disabled'}>Back</button><span class="muted">${k + 1} of ${flat.length}</span>${k < flat.length - 1 ? `<button data-step="${flat[k + 1].pi}.${flat[k + 1].si}">Next step</button>` : '<a class="btn" href="#/todo">Go to To do</a>'}</div>`;
-  const risks = cur.si === 0 && p.f ? [p.f.risk, ...staticRisks(p.f.facts)].filter(Boolean) : [];
+  // a task's risks (from the agent's notes) show on the first step of that task
+  const taskRisks = cur.si === 0 && p.task && ps.findIndex(x => x.task === p.task) === cur.pi ? p.task.risks ?? [] : [];
+  const risks = cur.si === 0 && p.f ? [...taskRisks, p.f.risk, ...staticRisks(p.f.facts)].filter(Boolean) : [];
   $('#stepv').innerHTML = `
     <div class="stephead"><h2>${esc(u.name)}</h2><span class="st st-${u.change ?? 'unchanged'}">${u.change ?? 'unchanged'}</span><a class="loc" data-file="${esc(u.file)}" data-line="${u.start}">${esc(u.file)}:${u.start}</a></div>
     <div class="usum">${sayMark(u)}${esc(say(u))}</div>
     ${from.length || to.length ? `<div class="nbrs">${from.length ? `<span class="muted">Called by</span> ${from.slice(0, 4).map(x => link(x.id)).join(', ')}` : ''}${from.length && to.length ? ' <span class="arr">·</span> ' : ''}${to.length ? `<span class="muted">Calls</span> ${to.slice(0, 5).map(link).join(', ')}` : ''}</div>` : ''}
     <div id="stepcode"><div class="muted">Loading code…</div></div>
+    <div class="muted codehint">Hover a line to read it as pseudo-code. Ctrl+click a name to go to it.</div>
     ${risks.length ? `<div class="risks"><b>What can break it</b><ul>${risks.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
     ${cur.si === 0 && p.f?.ai ? `<details class="more pathmore"><summary>What this whole path does</summary><div class="pathsum">${esc(p.f.ai)}</div></details>` : ''}${nav}`;
   const fd = await fileData(u.file).catch(() => null), range = fd?.unitRows[u.id];
@@ -446,7 +482,6 @@ function effectOf(r, effects) {
   if ((m = /\bthis\.(\w*(?:Service|Client|Gateway|Api|Provider|Manager|Handler|Facade|UseCase))\.(\w+)\s*\(/i.exec(r.s))) return { cls: 'svc', tag: `calls ${m[1]}.${m[2]}` };
   return null;
 }
-const enHtml = (path, r) => { const t = path && S.en.get(path + ':' + r.i); return t ? `<div class="en ${r.t === '-' ? 'en-del' : ''}"><span class="enmk">${r.t === '-' ? 'was' : '↳'}</span>${esc(t)}</div>` : ''; };
 // each ⋯ in the coloured html gets the text it replaced as a tooltip
 const markCuts = (html, cut) => { let k = 0; return cut.length ? html.replace(/⋯/g, () => `<span class="cut" title="${esc(cut[k++] ?? '')}">⋯</span>`) : html; };
 // apply server "shortenings" to rows: one-line spans become ⋯, long literals fold their lines into one
@@ -475,13 +510,12 @@ async function codeHtml(rows, lang, effects, shorts, path, snipLint) {
   } catch { lines = rows.map(r => esc(r.s)); }
   // all-new code: green everywhere is noise, so only the gutter stays green and colour is left for meaning
   const allNew = rows.every(r => r.t === '+');
-  const ch = rows.filter(r => r.t !== ' ' && r.i != null);
-  const bar = path && !snipLint ? `<div class="codebar"><span class="muted pshint">Hover a line: pseudo-code · Ctrl+click a name: go to it</span>${ch.length ? `<button class="ghost" data-explain>${ch.some(r => S.en.has(path + ':' + r.i)) ? 'English shown' : 'Explain each line in English'}</button>` : ''}<button class="ghost" data-ask>Ask Claude about this</button></div>` : '';
+  const bar = path && !snipLint ? `<div class="codebar"><button class="ghost" data-ask>Ask Claude about this</button></div>` : '';
   return `<div class="code${allNew ? ' allnew' : ''}" data-path="${esc(path ?? '')}">${bar}${rows.map((r, i) => {
     const fx = effectOf(r, effects);
     let lt = r.t !== '-' && r.n ? (snipLint ?? S.lint.get(path))?.[r.n]?.filter(x => !isIgnored({ ...x, path })) : null;
     if (lt && !lt.length) lt = null;
-    return `<div class="ln t${r.t === ' ' ? 's' : r.t === '+' ? 'a' : 'd'}${fx ? ' fxl fx-' + fx.cls : ''}${lt ? ' haslint' : ''}"${r.i != null ? ` data-i="${r.i}"` : ''}><span class="no">${r.o ?? ''}</span><span class="no">${r.n ?? ''}</span><span class="mk">${r.t === ' ' ? '' : r.t}</span><span class="src">${markCuts(lines[i] ?? '', r.cut)}</span>${lt ? lt.map(x => `<span class="linttag ${x.tool}" title="${esc(x.message)}">${TOOLMK[x.tool] ?? '⚠'} ${esc(x.rule)}</span>`).join('') : ''}${fx ? `<span class="fxtag">${esc(fx.tag)}</span>` : ''}</div>${enHtml(path, r)}${lt ? `<div class="en lintmsg">${lt.map(x => `<div><span class="enmk">${TOOLMK[x.tool] ?? '⚠'}</span><span class="lmsg"><b>${esc(TOOLS[x.tool] ?? x.tool)}:</b> ${esc(x.message)}</span>${fixBtn({ ...x, path, line: r.n })}</div>`).join('')}</div>` : ''}`;
+    return `<div class="ln t${r.t === ' ' ? 's' : r.t === '+' ? 'a' : 'd'}${fx ? ' fxl fx-' + fx.cls : ''}${lt ? ' haslint' : ''}"${r.i != null ? ` data-i="${r.i}"` : ''}><span class="no">${r.o ?? ''}</span><span class="no">${r.n ?? ''}</span><span class="mk">${r.t === ' ' ? '' : r.t}</span><span class="src">${markCuts(lines[i] ?? '', r.cut)}</span>${lt ? lt.map(x => `<span class="linttag ${x.tool}" title="${esc(x.message)}">${TOOLMK[x.tool] ?? '⚠'} ${esc(x.rule)}</span>`).join('') : ''}${fx ? `<span class="fxtag">${esc(fx.tag)}</span>` : ''}</div>${lt ? `<div class="en lintmsg">${lt.map(x => `<div><span class="enmk">${TOOLMK[x.tool] ?? '⚠'}</span><span class="lmsg"><b>${esc(TOOLS[x.tool] ?? x.tool)}:</b> ${esc(x.message)}</span>${fixBtn({ ...x, path, line: r.n })}</div>`).join('')}</div>` : ''}`;
   }).join('')}</div>`;
 }
 const foldHtml = (key, sig, what, n, changed) => `<div class="fold ${changed ? 'changed' : ''}" data-open="${esc(key)}" title="click to show the code">
@@ -599,9 +633,20 @@ function todoItems(r) {
   const raw = [...(c.findings ?? []), ...(c.rules ?? []).map(h => ({ ...h, tool: 'rules' }))];
   return { c, raw, all: raw.filter(f => !isIgnored(f, ign)) };
 }
-const todoCount = r => todoItems(r).all.length;
+const goneTests = r => r.files.filter(f => f.layer === 'tests' && f.status === 'D');
+const todoCount = r => todoItems(r).all.length + goneTests(r).length;
+// a file named in the agent's words becomes a link (full path, or a name only one changed file has)
+const linkFiles = (s, r) => esc(s).replace(/[\w./-]+\.\w+/g, m => {
+  const hits = r.files.filter(f => f.path === m || f.path.endsWith('/' + m)), p = hits.length === 1 ? hits[0].path : r.files.find(f => f.path === m)?.path;
+  return p ? `<a data-file="${esc(p)}">${m}</a>` : m;
+});
 function renderTodo() {
   const r = S.review, { c, raw, all } = todoItems(r), nIgn = raw.length - all.length, n = r.notes;
+  // tests the change deletes: easy to miss in a long diff, and the first thing a reviewer must know
+  const gone = goneTests(r), codeAdded = Object.values(r.units).some(u => u.change), testsTouched = r.files.some(f => f.layer === 'tests' && f.status !== 'D');
+  const testsPart = gone.length ? `<section><h2>Tests removed <span class="cnt">${gone.length}</span></h2><div class="warn">This change deletes tests. Make sure that was on purpose.</div>
+      <ul class="qs">${gone.map(f => `<li><a data-file="${esc(f.path)}">${esc(f.path)}</a> <span class="muted">−${f.del} lines</span></li>`).join('')}</ul>${codeAdded && !testsTouched ? '<div class="muted">No test was added or changed for the new code.</div>' : ''}</section>`
+    : codeAdded && !testsTouched ? '<section><h2>Tests</h2><div class="muted">No test was added or changed for the new code.</div></section>' : '';
   const group = fs => {
     const byRule = {};
     fs.forEach(f => (byRule[f.rule] ??= []).push(f));
@@ -625,16 +670,16 @@ function renderTodo() {
     : `${st === 'error' ? `<div class="warn">The check failed: ${esc(c.rulesState.error)}</div>` : ''}<button data-rulescheck>Check the change against the rules</button>`;
   const fx = c.fixing ?? {}, last = fx.running ? `<div class="fixst">Claude is fixing ${fx.running} problem${fx.running > 1 ? 's' : ''}…</div>` : fx.last ? `<div class="fixst">Last fix: ${esc(fx.last)}</div>` : '';
   $('#view').innerHTML = `<div class="todo">
-    <h1>To do${all.length ? ` <span class="cnt">${all.length}</span>` : ''}</h1>
+    <h1>To do${todoCount(r) ? ` <span class="cnt">${todoCount(r)}</span>` : ''}</h1>
     <p class="muted">Problems in the lines this change added. Old code is not checked. Fix each one, or Ignore it if you won't touch it now.${c.canFix ? '' : ' Fix only works on a local folder, not on a PR or a commit range.'}</p>
-    ${last}
+    ${last}${testsPart}
     <section><h2>Static checks${stat.length ? ` <span class="cnt">${stat.length}</span>` : ''}</h2>
       ${stat.length ? group(stat) : c.state === 'running' ? '<div class="muted">Running…</div>' : '<div class="ok">✓ No problems found.</div>'}
       <details class="more"><summary>Which tools ran</summary><ul class="ran">${ran}</ul>${c.uses?.length ? `<div class="muted">The project's own settings win over diffmap's: ${c.uses.map(u => `<code>${esc(u)}</code>`).join(', ')}.</div>` : ''}</details></section>
     <section><h2>Claude rule checks${rules.length ? ` <span class="cnt">${rules.length}</span>` : ''}</h2>
       ${c.rulesFile ? `<p class="muted">Claude reads the change against ${esc(c.rulesFile)}. When they disagree, the project's rules win.</p>` : ''}${rulesPart}</section>
-    ${n?.questions?.length ? `<section><h2>Questions to answer</h2><ul class="qs">${n.questions.map(q => `<li>${esc(q)}</li>`).join('')}</ul></section>` : ''}
-    ${n?.decisions?.length ? `<section><h2>Choices the agent made for you</h2><div class="decs">${n.decisions.map(d => `<div class="dec"><b>${esc(d.chose)}</b>${d.instead ? ` <span class="muted">instead of</span> ${esc(d.instead)}` : ''}${d.why ? `<div class="muted">${esc(d.why)}</div>` : ''}${d.file ? `<a data-file="${esc(d.file)}">${esc(d.file)}</a>` : ''}</div>`).join('')}</div></section>` : ''}
+    ${n?.questions?.length ? `<section><h2>Questions to answer</h2><ul class="qs">${n.questions.map(q => `<li>${linkFiles(q, r)}</li>`).join('')}</ul></section>` : ''}
+    ${n?.decisions?.length ? `<section><h2>Choices the agent made for you</h2><div class="decs">${n.decisions.map(d => `<div class="dec"><b>${esc(d.chose)}</b>${d.instead ? ` <span class="muted">instead of</span> ${esc(d.instead)}` : ''}${d.why ? `<div class="muted">${linkFiles(d.why, r)}</div>` : ''}${d.file ? `<a data-file="${esc(d.file)}">${esc(d.file)}</a>` : ''}</div>`).join('')}</div></section>` : ''}
     ${nIgn ? `<div class="muted">${nIgn} ignored. <a data-unignore>Show them again</a></div>` : ''}</div>`;
 }
 async function runRulesCheck() {
@@ -706,25 +751,6 @@ document.addEventListener('mouseover', e => {
   if (code.dataset.ps === 'done') showPseudo(ln);
   else if (!code.dataset.ps && S.review?.claude?.enabled) S.psT = setTimeout(() => loadPseudo(code), 400);
 });
-
-// ---------- English for each changed line ----------
-async function explainBlock(code) {
-  const path = code.dataset.path, lns = [...code.querySelectorAll('.ln[data-i]')];
-  const is = lns.filter(l => !l.classList.contains('ts')).map(l => +l.dataset.i);
-  if (!is.length) return;
-  const btn = code.querySelector('[data-explain]');
-  if (btn) { btn.disabled = true; btn.textContent = 'Claude is explaining…'; }
-  try {
-    const { lines } = await api('/api/lines?' + new URLSearchParams(P()), {}, { method: 'POST', body: JSON.stringify({ path, from: Math.min(...is), to: Math.max(...is) }) });
-    for (const [i, t] of Object.entries(lines)) S.en.set(path + ':' + i, t);
-    const fd = await fileData(path);
-    for (const l of lns) {
-      const r = fd.rows[+l.dataset.i];
-      if (r && !(l.nextElementSibling?.classList.contains('en'))) l.insertAdjacentHTML('afterend', enHtml(path, r));
-    }
-    if (btn) btn.textContent = 'English shown';
-  } catch (e) { if (btn) { btn.disabled = false; btn.textContent = 'Failed: ' + e.message.slice(0, 80); } }
-}
 
 // ---------- chat with Claude about a piece of code ----------
 // Pick code (drag-select text, or click line numbers; Shift+click picks a range) -> "Ask Claude" opens a small chat right there.
@@ -862,7 +888,7 @@ document.addEventListener('click', async e => {
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-step],[data-left],[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-prmine],[data-pr],[data-ask-repo],[data-explain],[data-ask],[data-chatnew],[data-chatclose],.ln[data-i]:not(.ts),[data-wt],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
+  const t = e.target.closest('[data-step],[data-left],[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-prmine],[data-pr],[data-ask-repo],[data-ask],[data-chatnew],[data-chatclose],[data-wt],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
   if (!t) return;
   if (t.dataset.step) return selectStep(t.dataset.step);
   if (t.dataset.left) return showLeft(t.dataset.left);
@@ -878,11 +904,9 @@ document.addEventListener('click', async e => {
   if (t.dataset.pr) return openPR(t.dataset.prwt, +t.dataset.pr, t);
   if (t.dataset.wt) { S.pr = null; store.set('pr', null); S.wt = t.dataset.wt; store.set('wt', S.wt); S.review = null; S.sig = null; S.lastSigChange = 0; renderSide(); go('#/'); return loadReview(); }
   if (t.hasAttribute('data-ask-repo')) return openChat(null);
-  if (t.hasAttribute('data-explain')) return explainBlock(t.closest('.code'));
   if (t.hasAttribute('data-ask')) return openChat(await codeContext(t.closest('.code')), t.getBoundingClientRect());
   if (t.hasAttribute('data-chatnew')) return openChat(S.chat?.context, $('#chat').classList.contains('dock') ? undefined : S.chatAnchor);
   if (t.hasAttribute('data-chatclose')) return closeChat();
-  if (t.classList.contains('ln')) { if (getSelection().isCollapsed && !S.en.has(t.closest('.code').dataset.path + ':' + t.dataset.i)) explainBlock(t.closest('.code')); return; }
   if (t.dataset.file) return goFile(t.dataset.file, t.dataset.line);
   if (t.dataset.mode) { S.fileMode = t.dataset.mode; return route(true); }
   if (t.dataset.rmroot) return saveRoots(S.roots.filter(r => r !== t.dataset.rmroot));

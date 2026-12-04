@@ -487,3 +487,12 @@ body.ctrl .code .src { cursor: pointer; }
 body.ctrl .code .src span:hover { text-decoration: underline; text-underline-offset: 3px; color: var(--accent, #7d9cf0); }
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--surface, #313029); color: var(--ink, #dfdedb); border: 1px solid var(--line, #44433c); padding: 10px 16px; font-size: 14px; z-index: 99; }
 body.ctrl .code :is(.fxtag, .linttag) { display: none; }
+
+/* steps grouped by the agent's tasks; a function read earlier is one grey line */
+.paths .taskh { display: flex; flex-direction: column; gap: 2px; margin: 18px 0 6px; padding-bottom: 6px; border-bottom: 1px solid var(--line, #44433c); }
+.paths .taskh:first-child { margin-top: 4px; }
+.paths .taskh b { font-size: 15px; }
+.paths .taskh .muted { font-size: 13px; }
+.paths .step.ref { opacity: .55; }
+.paths .step.ref .muted { margin-left: 8px; font-size: 13px; }
+.stepv .codehint { font-size: 13px; margin: 6px 0 0; }
