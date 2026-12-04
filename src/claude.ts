@@ -38,7 +38,8 @@ const jobs = new Map<string, Job>();
 export const jobOf = (key: string): Job => jobs.get(key) ?? { state: enabled ? 'idle' : 'error', error: enabled ? undefined : 'disabled (DIFFMAP_CLAUDE=0)', version: 0 };
 
 function ask(prompt: string, o: { cwd?: string; model?: string; args?: string[] } = {}): Promise<string> {
-  return askFull(prompt, o).then(r => r.result);
+  // one-shot calls save no chat: it would land in the branch folder's chat list and hide the agent's own chat
+  return askFull(prompt, { ...o, args: ['--no-session-persistence', ...(o.args ?? [])] }).then(r => r.result);
 }
 function askFull(prompt: string, o: { cwd?: string; model?: string; args?: string[] } = {}): Promise<{ result: string; session?: string }> {
   return new Promise((res, rej) => {
@@ -266,16 +267,17 @@ ${code}`;
 /** No notes from the agent: Claude reads the change and writes .diffmap/notes.json the /diffmap-notes way. Read-only tools; the server writes the file. */
 const notesJobs = new Map<string, { state: 'running' | 'error'; error?: string }>();
 export const notesJob = (wt: string) => notesJobs.get(wt) ?? { state: 'idle' as const };
-export function writeNotes(wt: string, skill: string, code: string, save: (json: unknown) => void) {
+export function writeNotes(wt: string, skill: string, code: string, save: (json: unknown) => void, session?: string) {
   if (!enabled || notesJobs.get(wt)?.state === 'running') return;
   notesJobs.set(wt, { state: 'running' });
   ask(`${skill}
 
-You did NOT write this change: an agent did, and left no notes. Read the change below and the code around it (you may Read and Grep files here) and write the notes as if you were that agent, from what the code shows.
-Where you cannot know why something was done, do not guess: put it in "questions". Do not run commands and do not write files.
+${session ? 'You made this change earlier in this conversation. Write the notes from what you know: what the user asked, what you decided and why, what you left out. The change is below so you need not re-read it.'
+  : 'You did NOT write this change: an agent did, and left no notes. Read the change below and the code around it (you may Read and Grep files here) and write the notes as if you were that agent, from what the code shows.'}
+Where you do not know why something was done, do not guess: put it in "questions". Do not run commands and do not write files.
 Return ONLY the notes JSON object.
 
-${code}`, { cwd: wt, args: ['--allowedTools', 'Read', 'Grep', 'Glob', '--disallowedTools', 'Edit', 'Write', 'Bash', 'NotebookEdit'] })
+${code}`, { cwd: wt, args: [...(session ? ['--resume', session, '--fork-session'] : []), '--allowedTools', 'Read', 'Grep', 'Glob', '--disallowedTools', 'Edit', 'Write', 'Bash', 'NotebookEdit'] })
     .then(t => { save(JSON.parse(/\{[\s\S]*\}/.exec(t)?.[0] ?? 'x')); notesJobs.delete(wt); })
     .catch(e => notesJobs.set(wt, { state: 'error', error: String(e.message ?? e) }));
 }
@@ -298,7 +300,7 @@ Rules:
 - If the fix needs more than about 30 changed lines, or changes how other code calls this code, change nothing. Start your reply with "Too big for a quick fix:" and say what the full fix needs.
 Reply with one sentence: what you changed.`, {
     cwd: wt,
-    args: ['--allowedTools', 'Read', 'Grep', 'Glob', 'Edit', 'MultiEdit', '--disallowedTools', 'Bash', 'Write', 'NotebookEdit', '--permission-mode', 'acceptEdits'],
+    args: ['--no-session-persistence', '--allowedTools', 'Read', 'Grep', 'Glob', 'Edit', 'MultiEdit', '--disallowedTools', 'Bash', 'Write', 'NotebookEdit', '--permission-mode', 'acceptEdits'],
   })).then(r => ({ ok: true, answer: r.result }), e => ({ ok: false, answer: String((e as Error).message ?? e) }))
     .finally(() => { slot.running--; });
   slot.chain = job.then(r => { slot.last = `${f.path}:${f.line} ${f.rule}: ${r.answer}`; });

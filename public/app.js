@@ -423,13 +423,17 @@ function about(r) {
 function notesCard(r) {
   const h = r.notesHelp;
   if (!h) return '';
-  const job = h.job.state === 'running' ? '<span class="muted">Claude is reading the change and writing the notes…</span>'
-    : `<button class="ghost" data-notes="write">Let Claude write them now</button>${h.job.state === 'error' ? ` <span class="bad" title="${esc(h.job.error)}">failed (hover)</span>` : ''}`;
+  const failed = h.job.state === 'error' ? ` <span class="bad" title="${esc(h.job.error)}">failed (hover)</span>` : '';
+  if (h.job.state === 'running') return '<div class="notescard"><b>The agent left no notes.</b> <span class="muted">Claude is writing them… this page reloads when they land.</span></div>';
+  // the agent's own chat is found: one click runs /diffmap-notes in a copy of it (the original chat is not touched)
+  if (h.agent) return `<div class="notescard"><b>The agent left no notes.</b> Notes say why each part exists and group the change by task.
+    <div><button data-notes="agent">Ask the agent's chat to write them</button>${failed} <span class="muted">runs /diffmap-notes in a copy of the chat that made this change, so the why is the agent's own</span></div>
+    <div class="muted">Or <a data-notes="write">let Claude write them from the code</a> (the why is a guess).</div></div>`;
   return `<div class="notescard"><b>The agent left no notes.</b> Notes say why each part exists and group the change by task.
     <ol><li>${h.skill ? 'Skill installed ✓' : '<button class="ghost" data-notes="skill">Install the /diffmap-notes skill</button>'}</li>
     <li>In the agent's session, run <code>/diffmap-notes</code> <button class="ghost" data-notes="copy">Copy</button>, the agent knows why it did things.</li>
     <li>This page reloads by itself when the notes land.</li></ol>
-    <div>Agent gone? ${job} <span class="muted">(reads the code, so the why is a guess)</span></div></div>`;
+    <div>No Claude Code chat found for this folder? <button class="ghost" data-notes="write">Let Claude write them now</button>${failed} <span class="muted">(reads the code, so the why is a guess)</span></div></div>`;
 }
 const flatSteps = () => paths().flatMap((p, pi) => p.steps.map((s, si) => ({ pi, si, ...s }))).filter(s => !s.ref);
 // picking a step only redraws the right side, so the path list keeps its place
@@ -1018,7 +1022,7 @@ document.addEventListener('keydown', e => {
 async function notesAction(what, el) {
   if (what === 'copy') { await navigator.clipboard.writeText('/diffmap-notes'); return note('Copied /diffmap-notes'); }
   el.disabled = true;
-  try { await api(what === 'skill' ? '/api/notes/skill' : '/api/notes/write', P(), { method: 'POST' }); }
+  try { await api(what === 'skill' ? '/api/notes/skill' : '/api/notes/write', what === 'agent' ? { ...P(), from: 'agent' } : P(), { method: 'POST' }); }
   catch (e) { el.disabled = false; return alert(e.message); }
   // the live poll reloads the page when notes.json appears; refresh now so the card shows the new state
   await loadReview(); route(true);

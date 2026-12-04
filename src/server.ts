@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import type { ServerResponse } from 'node:http';
-import { readFileSync, writeFileSync, statSync, existsSync, cpSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, statSync, existsSync, cpSync, mkdirSync, readdirSync } from 'node:fs';
 import { join, normalize, extname, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +20,20 @@ import type { Notes } from './tasks.ts';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 // the /diffmap-notes skill: shipped in skill/, installed for every Claude Code session in ~/.claude/skills
 const SKILL_SRC = join(ROOT, 'skill', 'diffmap-notes'), SKILL_DST = join(homedir(), '.claude', 'skills', 'diffmap-notes');
+// the agent's own chat for a branch folder: Claude Code saves each chat as ~/.claude/projects/<folder, non-alphanumerics as "-">/<id>.jsonl.
+// The newest one that edited files is the agent's (diffmap's own runs save no chat). ponytail: memo by the folder's file list + mtimes
+const sessMemo = new Map<string, { key: string; id?: string }>();
+function agentSession(wt: string): string | undefined {
+  const dir = join(homedir(), '.claude', 'projects', resolve(wt).replace(/[^A-Za-z0-9]/g, '-'));
+  let files: { f: string; t: number }[];
+  try { files = readdirSync(dir).filter(f => /^[0-9a-f-]{36}\.jsonl$/.test(f)).map(f => ({ f, t: statSync(join(dir, f)).mtimeMs })).sort((a, b) => b.t - a.t).slice(0, 15); } catch { return undefined; }
+  const key = files.map(x => x.f + x.t).join();
+  if (sessMemo.get(wt)?.key === key) return sessMemo.get(wt)!.id;
+  const hit = files.find(x => { try { return /"name":"(Edit|MultiEdit|Write)"/.test(readFileSync(join(dir, x.f), 'utf8')); } catch { return false; } });
+  const id = hit?.f.slice(0, 36);
+  sessMemo.set(wt, { key, id });
+  return id;
+}
 const PORT = Number(process.env.PORT ?? 4317);
 const CONFIG = join(ROOT, 'config.json');
 const sha1 = (s: string) => createHash('sha1').update(s).digest('hex');
@@ -214,7 +228,7 @@ function withClaude(key: string, r: Review) {
   const missing = (r.diagramKey && !cache.diagrams?.[r.diagramKey] ? 1 : 0) + r.claudeReq.units.filter(u => !cache.units[u.key]).length + r.claudeReq.flows.filter(f => !cache.flows[f.key]).length
     + (cache.headlines[r.claudeReq.headlineKey] ? 0 : 1) + (rk(r) && rulesJob(rk(r)!).state === 'idle' ? 1 : 0);
   const checks = { ...(m as unknown as { checks: object }).checks, state: r.run.state, tools: r.run.tools, uses: r.run.uses, findings: r.run.findings.map(f => withCode(r, f)), fixing: fixJob(r.model.wt as string), rules: rk(r) ? cache.rules?.[rk(r)!]?.map(f => withCode(r, f)) : undefined, rulesState: rk(r) ? rulesJob(rk(r)!) : undefined };
-  const notesHelp = r.local && !(m as { notes?: unknown }).notes ? { skill: existsSync(join(SKILL_DST, 'SKILL.md')), job: notesJob(r.model.wt as string) } : undefined;
+  const notesHelp = r.local && !(m as { notes?: unknown }).notes ? { skill: existsSync(join(SKILL_DST, 'SKILL.md')), agent: !!agentSession(r.model.wt as string), job: notesJob(r.model.wt as string) } : undefined;
   return { ...m, ...d, checks, notesHelp, claude: { ...job, version: job.version * 1000 + checksState.version + diagramDone.version * 1_000_000, enabled: claudeEnabled, missing } };
 }
 
@@ -382,10 +396,12 @@ Question: ${message}`;
       return send(res, 200, { ok: true });
     }
     if (url.pathname === '/api/notes/write' && req.method === 'POST') {
-      // no notes from the agent: Claude reads the change and writes them (local worktrees only)
+      // no notes from the agent: ?from=agent resumes a copy of the agent's own chat (it knows why); else Claude reads the code. Local worktrees only
       if (!r.local || !r.rulesCode) return send(res, 400, { error: 'Notes need a local worktree with code changes' });
+      const session = q.get('from') === 'agent' ? agentSession(wt) : undefined;
+      if (q.get('from') === 'agent' && !session) return send(res, 400, { error: "No Claude Code chat that edited files was found for this folder" });
       const skill = readFileSync(join(SKILL_SRC, 'SKILL.md'), 'utf8').replace(/^---[\s\S]*?---\s*/, '');
-      writeNotes(wt, skill, r.rulesCode, j => { mkdirSync(join(wt, '.diffmap'), { recursive: true }); writeFileSync(join(wt, '.diffmap', 'notes.json'), JSON.stringify(j, null, 2)); });
+      writeNotes(wt, skill, r.rulesCode, j => { mkdirSync(join(wt, '.diffmap'), { recursive: true }); writeFileSync(join(wt, '.diffmap', 'notes.json'), JSON.stringify(j, null, 2)); }, session);
       return send(res, 200, notesJob(wt));
     }
     if (url.pathname === '/api/fix' && req.method === 'POST') {
