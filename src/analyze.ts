@@ -634,3 +634,24 @@ export function shortenings(path: string, text: string): Short[] {
   out.sort((a, b) => a.line - b.line || a.col - b.col);
   return out.filter((s, i) => !out.slice(0, i).some(p => (s.line < p.endLine || (s.line === p.endLine && s.col < p.endCol)) && (s.line > p.line || (s.line === p.line && s.col >= p.col))));
 }
+
+// ---- layer: what part of the stack a file is (schema, DTOs, routes, services, DB…), in reading order (data first) ----
+export const LAYERS = ['schema', 'migrations', 'dto', 'routes', 'services', 'db', 'jobs', 'logic', 'wiring', 'config', 'tests', 'docs', 'other', 'generated'] as const;
+export type Layer = (typeof LAYERS)[number];
+export function layerOf(p: string, info?: FileInfo): Layer {
+  const k = fileKind(p, info), facts = info?.units.flatMap(u => u.facts) ?? [];
+  const has = (kind: FactKind) => facts.some(f => f.kind === kind);
+  const name = (re: RegExp) => new RegExp(`\.(${re.source})\.[cm]?[jt]sx?$`, 'i').test(p);
+  if (k === 'noise') return 'generated';
+  if (k === 'tests' || k === 'migrations' || k === 'docs') return k;
+  if (/(^|\/)dtos?\//i.test(p) || name(/dto|input|args|request|response|payload/)) return 'dto';
+  if (k === 'schema') return 'schema';
+  if (name(/controller|resolver|router|routes?|handler|gateway/) || /(^|\/)(routes|controllers|pages\/api|app\/api)\//.test(p) || has('route')) return 'routes';
+  if (name(/consumer|processor|worker|job|listener|subscriber|cron/) || has('trigger')) return 'jobs';
+  if (name(/repository|repo|dao|mock-db|db|store/) || /(^|\/)(db|database|repositories|dal)\//i.test(p)) return 'db';
+  if (name(/service|use-?case|manager/) || /(^|\/)services?\//.test(p)) return 'services';
+  if (k === 'types') return 'dto';
+  if (k === 'wiring' || k === 'config') return k;
+  if (k === 'logic') return has('db') ? 'db' : 'logic';
+  return 'other';
+}

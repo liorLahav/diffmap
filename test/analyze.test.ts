@@ -184,3 +184,15 @@ test('shortenings hide types, decorators and long literals', async () => {
     'L5-11 => { ⋯ 5 fields }',
   ]);
 });
+
+test('layerOf: schema, DTOs, routes, services, DB, jobs', async () => {
+  const { layerOf } = await import('../src/analyze.ts');
+  const cases: [string, string][] = [
+    ['src/gigs/gigs.graphql', 'schema'], ['prisma/schema.prisma', 'schema'], ['src/user.entity.ts', 'schema'],
+    ['src/gigs/dto/create-gig.input.ts', 'dto'], ['src/gigs/create-gig.dto.ts', 'dto'],
+    ['src/gigs/gigs.resolver.ts', 'routes'], ['src/users/users.controller.ts', 'routes'],
+    ['src/gigs/gigs.service.ts', 'services'], ['src/gigs/db/gig.repository.ts', 'db'], ['src/gigs/db/gig.mock-db.ts', 'db'],
+    ['src/mail/mail.consumer.ts', 'jobs'], ['src/gigs/gigs.spec.ts', 'tests'], ['README.md', 'docs'], ['package-lock.json', 'generated'],
+  ];
+  for (const [p, want] of cases) assert.equal(layerOf(p), want, p);
+});

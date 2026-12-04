@@ -7,7 +7,7 @@ const store = {
 };
 const S = {
   en: new Map(), lint: new Map(), chat: null, pr: store.get('pr', null), prs: {}, minePRs: store.get('minePRs', true), meLogin: store.get('me', ''), wts: [], roots: [], wt: store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
-  sig: null, cv: -1, lastSigChange: 0, auto: store.get('auto', true), short: store.get('short', true), autoFired: null, fileMode: 'skim', filter: '',
+  sig: null, cv: -1, lastSigChange: 0, auto: store.get('auto', true), short: store.get('short', true), autoFired: null, fileMode: 'skim', filter: '', groupBy: store.get('groupBy', 'task'), taskOrder: store.get('taskOrder', 'layer'),
 };
 const U = id => S.review?.units[id];
 const say = u => u.note || u.ai || u.summary;
@@ -229,6 +229,18 @@ function taskCard(t, i) {
 }
 
 const LEGEND = '<div class="fxlegend"><span class="fx-db">DB</span><span class="fx-async">queue / event</span><span class="fx-http">outside call</span><span class="fx-route">route</span><span class="fx-svc">calls other code</span><span class="fx-guard">fails / stops / catches</span><span class="fx-access">checks access</span><span class="fx-cfg">reads a setting</span><span class="cutk">⋯ hidden details (point to see)</span></div>';
+// layers: what part of the stack a file is, in reading order (data first)
+const LAYER = { schema: ['Schema & data models', 'schema'], migrations: ['Migrations', 'migration'], dto: ['DTOs & types', 'DTO'], routes: ['Routes / API', 'route'],
+  services: ['Services', 'service'], db: ['DB access', 'DB'], jobs: ['Jobs & events', 'job'], logic: ['Other logic', 'logic'], wiring: ['Wiring (modules, setup)', 'wiring'],
+  config: ['Config', 'config'], tests: ['Tests', 'test'], docs: ['Docs', 'doc'], other: ['Other', 'other'], generated: ['Generated / lock files', 'generated'] };
+const layerOfPath = p => S.review.files.find(f => f.path === p)?.layer ?? 'other';
+const layerTag = p => { const l = layerOfPath(p); return `<span class="ltag l-${l}" title="${esc(LAYER[l][0])}">${esc(LAYER[l][1])}</span>`; };
+/** [layer, items][] in layer order; key(item) gives the item's file path */
+function byLayer(items, key) {
+  const m = new Map(Object.keys(LAYER).map(l => [l, []]));
+  for (const x of items) m.get(layerOfPath(key(x))).push(x);
+  return [...m].filter(([, xs]) => xs.length);
+}
 async function renderTask(tid) {
   const t = S.review.tasks.find(x => x.id === tid);
   if (!t) { go('#/'); return; }
@@ -242,8 +254,10 @@ async function renderTask(tid) {
     ${t.summary ? `<div class="sum">${esc(t.summary)}</div>` : ''}${t.why ? `<div class="why">${esc(t.why)}</div>` : ''}
     ${t.how ? `<div class="tourq">How it was done</div><p class="tourp">${esc(t.how)}</p>` : ''}${riskList(t.risks ?? [])}
     ${fl.length ? `<div class="fx">Runs from: ${fl.map(f => `<a data-flow="${esc(f.id)}" class="chip c-${f.kind === 'async' ? 'async' : f.kind === 'route' ? 'route' : f.kind === 'logic' ? 'logic' : 'migration'}">${esc(short(f.title, 50))}</a>`).join('')}</div>` : ''}
+    <div class="tourq">Files by layer</div><div class="layers">${byLayer(t.files, p => p).map(([l, ps]) => `<div class="lrow"><span class="lname l-${l}">${esc(LAYER[l][0])}</span><span>${ps.map(p => `<a data-file="${esc(p)}">${esc(p.split('/').pop())}</a>`).join(' ')}</span></div>`).join('')}</div>
     ${LEGEND}
-    <div id="units">${t.read.map(unitShell).join('')}</div>
+    <div class="orderbar">Show the code <button class="ghost ${S.taskOrder === 'flow' ? '' : 'on'}" data-taskorder="layer">by layer</button><button class="ghost ${S.taskOrder === 'flow' ? 'on' : ''}" data-taskorder="flow">in the order it runs</button></div>
+    <div id="units">${S.taskOrder === 'flow' ? t.read.map(unitShell).join('') : byLayer(t.read, id => U(id)?.file).map(([l, ids]) => `<h3 class="lhead l-${l}">${esc(LAYER[l][0])}</h3>${ids.map(unitShell).join('')}`).join('')}</div>
     ${other.length ? `<h2>Other files in this task</h2>${other.map(p => `<div class="f"><a data-file="${esc(p)}"><span class="s-${meta(p)?.status}">${meta(p)?.status ?? ''}</span> ${esc(p)}</a> <span class="muted">+${meta(p)?.add ?? 0} −${meta(p)?.del ?? 0}</span></div>`).join('')}` : ''}`;
   await Promise.all(t.read.map(fillUnit));
 }
@@ -493,17 +507,17 @@ async function renderFiles(path) {
   if (!path && files.length) path = (r.tasks[0]?.files[0] ?? files[0].path);
   const q = S.filter.toLowerCase();
   const seen = new Set();
-  const groups = r.tasks.map(t => [t.title, t.files.filter(p => !seen.has(p) && seen.add(p))]);
-  groups.push(['Generated / lock files', files.map(f => f.path).filter(p => !seen.has(p))]);
+  const groups = S.groupBy === 'layer' ? byLayer(files.map(f => f.path), p => p).map(([l, ps]) => [LAYER[l][0], ps])
+    : [...r.tasks.map(t => [t.title, t.files.filter(p => !seen.has(p) && seen.add(p))]), ['Generated / lock files', files.map(f => f.path).filter(p => !seen.has(p))]];
   const list = groups.map(([title, ps]) => {
     const fs = ps.map(p => files.find(f => f.path === p)).filter(f => f?.path.toLowerCase().includes(q));
     return fs.length ? `<div class="g">${esc(title)} (${fs.length})</div>` + fs.map(f => `<div class="fi ${f.path === path ? 'on' : ''}" data-file="${esc(f.path)}" title="${esc(f.path)}">
-      <span class="s-${f.status}">${f.status}</span><span class="nm">${esc(f.path)}</span><span class="muted">+${f.add} −${f.del}</span></div>`).join('') : '';
+      <span class="s-${f.status}">${f.status}</span><span class="nm">${esc(f.path)}</span>${S.groupBy === 'layer' ? '' : layerTag(f.path)}<span class="muted">+${f.add} −${f.del}</span></div>`).join('') : '';
   }).join('');
   const meta = files.find(f => f.path === path);
   const inFlows = r.flows.filter(f => f.units.some(id => U(id)?.file === path));
   $('#view').innerHTML = `<div class="files">
-    <div class="flist"><input id="ffilter" placeholder="Filter files" value="${esc(S.filter)}">${list || '<div class="empty">No changed files.</div>'}</div>
+    <div class="flist"><div class="groupby">Group by <button class="ghost ${S.groupBy === 'layer' ? '' : 'on'}" data-groupby="task">task</button><button class="ghost ${S.groupBy === 'layer' ? 'on' : ''}" data-groupby="layer">layer</button></div><input id="ffilter" placeholder="Filter files" value="${esc(S.filter)}">${list || '<div class="empty">No changed files.</div>'}</div>
     <div class="fpane">${path ? `
       <div class="fhead"><span class="path">${esc(path)}</span>${meta ? `<span class="s-${meta.status}">${meta.status}</span><span class="muted">+${meta.add} −${meta.del}</span>` : '<span class="st st-unchanged">unchanged</span>'}
         <span class="spacer"></span>
@@ -890,8 +904,10 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#chat.o
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-prmine],[data-pr],[data-ask-repo],[data-explain],[data-ask],[data-chatnew],[data-chatclose],.ln[data-i]:not(.ts),[data-tour],[data-tourunit],[data-goto],[data-wt],[data-task],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
+  const t = e.target.closest('[data-groupby],[data-taskorder],[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-prmine],[data-pr],[data-ask-repo],[data-explain],[data-ask],[data-chatnew],[data-chatclose],.ln[data-i]:not(.ts),[data-tour],[data-tourunit],[data-goto],[data-wt],[data-task],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
   if (!t) return;
+  if (t.dataset.groupby) { S.groupBy = t.dataset.groupby; store.set('groupBy', S.groupBy); return route(true); }
+  if (t.dataset.taskorder) { S.taskOrder = t.dataset.taskorder; store.set('taskOrder', S.taskOrder); return route(true); }
   if (t.dataset.quick) return sendChat(t.dataset.quick);
   if (t.hasAttribute('data-chatdock')) { store.set('chatDock', !$('#chat').classList.contains('dock')); return placeChat(S.chatAnchor ?? { left: innerWidth - 500, top: 80, bottom: 80 }); }
   if (t.classList.contains('no')) return pickLine(t.closest('.ln'), e.shiftKey);

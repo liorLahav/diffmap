@@ -315,3 +315,17 @@ details.more summary { cursor: pointer; color: #9cdcfe; font-size: 12px; margin:
 .ln.picked .no { color: #fff; }
 #chat .chathead b, #chat .chathead button { white-space: nowrap; }
 #chat .chathead #chatctx { min-width: 0; flex: 1; }
+/* layers: schema, DTOs, routes, services, DB… */
+.ltag { font-size: 10.5px; padding: 0 5px; border-radius: 3px; margin-left: 6px; white-space: nowrap; color: var(--muted); border: 1px solid var(--line); }
+.layers { display: grid; gap: 4px; margin: 4px 0 10px; }
+.lrow { display: grid; grid-template-columns: 170px 1fr; gap: 10px; font-size: 13px; }
+.lrow a { margin-right: 10px; cursor: pointer; color: #9cdcfe; }
+.lname, .lhead { color: var(--bright); }
+.lhead { margin: 18px 0 6px; font-size: 14px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+.l-schema { border-color: #c586c0aa; } .ltag.l-schema { color: #c586c0; }
+.ltag.l-dto { color: #4ec9b0; border-color: #4ec9b0aa; } .ltag.l-routes { color: #569cd6; border-color: #569cd6aa; }
+.ltag.l-services { color: #dcdcaa; border-color: #dcdcaaaa; } .ltag.l-db { color: #d7ba7d; border-color: #d7ba7daa; }
+.ltag.l-jobs { color: #f48fb1; border-color: #f48fb1aa; } .ltag.l-migrations { color: #ce9178; border-color: #ce9178aa; }
+.groupby, .orderbar { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin: 0 0 8px; }
+.groupby button, .orderbar button { padding: 1px 10px; font-size: 12px; }
+.groupby button.on, .orderbar button.on { background: var(--accent); color: #fff; }

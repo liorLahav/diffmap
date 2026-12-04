@@ -8,6 +8,7 @@ npm start          # opens http://localhost:4317
 ```
 
 - **Left:** every repo/worktree under the scanned folders (default: your home folder, 2 levels deep, plus `git worktree list` of each repo). Badges: uncommitted files, commits not on main. Add folders at the bottom.
+- **Layers:** each file also gets a layer: schema & data models, migrations, DTOs & types, routes / API, services, DB access, jobs & events, wiring, config, tests, docs (by file name, folder, and what the code does). Files: **Group by task / layer**. A task page lists its files by layer and shows its code by layer (or in the order it runs).
 - **Tasks:** the change is split by what you were working on, not by file type. Best: run **`/diffmap-notes`** in the Claude Code session that made the change (skill in `skill/diffmap-notes`, copy it to `~/.claude/skills/`). It writes `.diffmap/notes.json`: goal, tasks, one line per changed function, decisions you did not ask for, questions to check. Without notes, files are grouped by feature folder (`src/gigs`, `src/users`…), shared code joining the one feature that calls it. Files the notes miss are listed apart; notes older than the code get a warning.
 - **Guided tour:** one screen per entry point, followed from the start to the data. Each part says how it was done and what can break it.
 - **Code colours:** each line gets a bar and a tag for what it does: DB (yellow), queue/event (pink), outside service (teal), route (blue), call into other app code (light blue), fails/stops/catches errors (orange), access check (green), reads a setting (grey).

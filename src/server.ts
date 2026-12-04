@@ -8,7 +8,7 @@ import { exec } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { scanWorktrees, resolveBase, signature, collectDiff, listSource, NOISE } from './git.ts';
 import type { Worktree, DiffFile } from './git.ts';
-import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, isCode, isTest } from './analyze.ts';
+import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, layerOf, isCode, isTest } from './analyze.ts';
 import type { FileInfo, Flow, Row, Block } from './analyze.ts';
 import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat, checkRules, rulesJob, fixFinding, fixJob } from './claude.ts';
 import { checksFor, checks as checksState, rulesOf } from './checks.ts';
@@ -149,7 +149,7 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
   }
   const fileList = [...diff.values()].map(d => ({
     path: d.path, status: d.status, add: d.add, del: d.del, binary: !!d.binary, loaded: !!d.rows,
-    kind: fileKind(d.path, files.get(d.path)),
+    kind: fileKind(d.path, files.get(d.path)), layer: layerOf(d.path, files.get(d.path)),
   }));
   const prN = /^pr:(\d+)$/.exec(baseSpec.trim())?.[1];
   const slug = prN ? await slugOf(wt) : undefined;
