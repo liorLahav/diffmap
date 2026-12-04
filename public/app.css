@@ -187,3 +187,34 @@ pre.err { color: var(--delm); white-space: pre-wrap; font-size: 11px; }
 .fxlegend .cutk { color: #8b8b8b; }
 .card { transition: border-color .15s, transform .15s; }
 .card:hover { transform: translateY(-1px); }
+
+/* guided tour: one idea per screen, words big, code under them */
+.tourbtn { display: inline-flex; align-items: baseline; gap: 10px; margin: 14px 0 4px; padding: 10px 18px; font-size: 15px; font-weight: 600; border-radius: 6px; background: #0e639c; transition: transform .12s, background .12s; }
+.tourbtn span { font-size: 12px; font-weight: 400; opacity: .75; }
+.tourbtn:hover { transform: translateY(-1px); }
+.tourbtn:active { transform: translateY(0); }
+.tourbtn.small { margin: 0 0 0 auto; padding: 5px 12px; font-size: 12.5px; }
+.tour { max-width: 920px; margin: 0 auto; padding-bottom: 40px; }
+.tourbar { height: 3px; background: #333; border-radius: 2px; margin-bottom: 12px; }
+.tourbar div { height: 100%; background: var(--accent); border-radius: 2px; transition: width .2s; }
+.tourtop { display: flex; gap: 16px; align-items: baseline; margin-bottom: 18px; font-size: 12.5px; }
+.tourwhere { color: var(--muted); }
+.tourbig { font-size: 22px; line-height: 1.35; color: var(--bright); font-weight: 500; margin: 4px 0 14px; max-width: 760px; }
+.tourq { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); margin: 18px 0 6px; }
+.tourp { font-size: 15px; line-height: 1.55; margin: 0 0 8px; max-width: 720px; }
+.tourtoc { font-size: 15px; line-height: 1.9; padding-left: 22px; }
+.tourchain { font-size: 13.5px; margin: 0 0 12px; font-family: var(--mono); }
+.tourchain .arr { color: var(--muted); margin: 0 4px; }
+.tourchain a { cursor: pointer; }
+.toursmall .unit { margin-bottom: 6px; }
+.toursmall .usum { cursor: pointer; border-bottom: 0; }
+.toursmall .usum:hover { background: #2a2d2e; }
+.tournav { position: sticky; bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 24px; padding: 12px 0; background: linear-gradient(transparent, var(--bg) 35%); }
+.tournav button { padding: 7px 18px; font-size: 14px; border-radius: 6px; }
+.tournav button:disabled { opacity: .35; cursor: default; }
+.tourflow .unit { margin-bottom: 8px; }
+.tourflow .usum { cursor: pointer; border-bottom: 0; }
+.tourflow .usum:hover { background: #2a2d2e; }
+.tourflow .unit.open .usum { border-bottom: 1px solid var(--line); }
+.stepno { display: inline-grid; place-items: center; width: 20px; height: 20px; margin-right: 8px; border-radius: 50%; background: #37373d; color: var(--bright); font-size: 11px; }
+.tourbig .mono { font-size: inherit; }

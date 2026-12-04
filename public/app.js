@@ -153,6 +153,7 @@ async function route(keepScroll) {
   renderTop();
   if (h.startsWith('#/flow/')) await renderFlow(h.slice(7));
   else if (h.startsWith('#/task/')) await renderTask(h.slice(7));
+  else if (h.startsWith('#/tour/')) await renderTour(+h.slice(7) || 0);
   else if (h.startsWith('#/files/')) await renderFiles(h.slice(8));
   else await renderOverview();
   view.scrollTop = scroll;
@@ -209,7 +210,7 @@ async function renderTask(tid) {
   const meta = p => S.review.files.find(f => f.path === p);
   $('#view').innerHTML = `
     <div class="crumbs"><a href="#/">← Overview</a></div>
-    <div class="flowhead"><h1>${esc(t.title)}</h1>${t.asked === false ? '<span class="st st-extra">not asked</span>' : ''}</div>
+    <div class="flowhead"><h1>${esc(t.title)}</h1><button class="tourbtn small" data-tour="${tourSteps().findIndex(x => x.kind === 'task' && S.review.tasks[x.ti] === t)}">▶ Walk me through this task</button>${t.asked === false ? '<span class="st st-extra">not asked</span>' : ''}</div>
     ${t.summary ? `<div class="sum">${esc(t.summary)}</div>` : ''}${t.why ? `<div class="why">${esc(t.why)}</div>` : ''}
     ${fl.length ? `<div class="fx">Runs from: ${fl.map(f => `<a data-flow="${esc(f.id)}" class="chip c-${f.kind === 'async' ? 'async' : f.kind === 'route' ? 'route' : f.kind === 'logic' ? 'logic' : 'migration'}">${esc(short(f.title, 50))}</a>`).join('')}</div>` : ''}
     ${LEGEND}
@@ -236,6 +237,7 @@ async function renderOverview() {
   const n = r.notes;
   $('#view').innerHTML = `
     <div class="headline">${esc(n?.goal || r.headline || fallbackHeadline(r))}</div>
+    ${r.tasks.length ? `<button class="tourbtn" data-tour="0">▶ Walk me through it <span>${tourSteps().length} steps · ← → keys</span></button>` : ''}
     ${n?.error ? `<div class="warn">.diffmap/notes.json is not valid JSON: ${esc(n.error)}</div>` : ''}
     ${n?.stale?.length ? `<div class="warn">Notes are older than ${n.stale.length} changed file${n.stale.length > 1 ? 's' : ''}. Run /diffmap-notes again in that session.</div>` : ''}
     ${!n && !r.headline && r.claude.enabled ? '<div class="muted">Plain-English summaries appear when Claude finishes. Run /diffmap-notes in the session that made the change to group it by task.</div>' : ''}
@@ -492,11 +494,113 @@ async function showMonaco(body, fd) {
   diffEditor.setModel({ original: m.editor.createModel(txt('-'), fd.lang), modified: m.editor.createModel(txt('+'), fd.lang) });
 }
 
+// ---------- guided tour: one thing per screen, words first, Next/Back ----------
+// steps: intro → per task (what & why → one step per user action, followed end to end → leftovers) → what to check
+function tourSteps() {
+  const r = S.review, steps = [{ kind: 'intro' }];
+  r.tasks.forEach((t, ti) => {
+    steps.push({ kind: 'task', ti });
+    const mine = new Set(t.read), seen = new Set();
+    for (const fid of t.flows) {
+      const f = r.flows.find(x => x.id === fid);
+      const ids = f?.status !== 'affected' ? f?.units.filter(id => mine.has(id)) : null;
+      if (!ids?.length || ids.every(id => seen.has(id))) continue;
+      steps.push({ kind: 'flow', ti, fid, ids, seen: new Set(seen) });
+      ids.forEach(id => seen.add(id));
+    }
+    const rest = t.read.filter(id => !seen.has(id));
+    rest.filter(id => U(id)?.core).forEach(id => steps.push({ kind: 'unit', ti, id }));
+    const small = rest.filter(id => !U(id)?.core);
+    if (small.length) steps.push({ kind: 'small', ti, ids: small });
+  });
+  if (r.notes?.questions?.length || r.notes?.decisions?.length) steps.push({ kind: 'check' });
+  steps.push({ kind: 'done' });
+  return steps;
+}
+const goTour = i => go('#/tour/' + i);
+function callersOf(id) { return Object.values(S.review.units).filter(u => u.calls.includes(id)); }
+
+async function renderTour(i) {
+  const r = S.review, steps = tourSteps();
+  i = Math.max(0, Math.min(i, steps.length - 1));
+  const st = steps[i], t = r.tasks[st.ti];
+  const pct = Math.round((i / (steps.length - 1)) * 100);
+  const nav = `<div class="tournav">
+      <button class="ghost" data-tour="${i - 1}" ${i === 0 ? 'disabled' : ''}>← Back</button>
+      <span class="muted">${i + 1} / ${steps.length}</span>
+      ${i < steps.length - 1 ? `<button data-tour="${i + 1}">Next →</button>` : '<button data-goto="#/">Finish</button>'}</div>`;
+  const where = t ? `<div class="tourwhere">Task ${st.ti + 1} of ${r.tasks.length} · ${esc(t.title)}</div>` : '';
+  let body = '';
+  if (st.kind === 'intro') {
+    body = `<div class="tourq">What is this change?</div>
+      <div class="tourbig">${esc(r.notes?.goal || r.headline || fallbackHeadline(r))}</div>
+      <div class="tourq">It has ${r.tasks.length} part${r.tasks.length === 1 ? '' : 's'}. We'll go through them in this order:</div>
+      <ol class="tourtoc">${r.tasks.map(x => `<li><b>${esc(x.title)}</b>${x.summary ? ` <span class="muted">— ${esc(x.summary)}</span>` : ''}</li>`).join('')}</ol>`;
+  } else if (st.kind === 'task') {
+    const fl = t.flows.map(id => r.flows.find(f => f.id === id)).filter(f => f && f.status !== 'affected');
+    const fx = uniqFacts(fl.flatMap(f => f.facts).filter(x => x.kind !== 'route' && x.kind !== 'trigger'));
+    const nKey = t.read.filter(id => U(id)?.core).length;
+    body = `<div class="tourbig">${esc(t.title)}</div>
+      ${t.summary ? `<p class="tourp">${esc(t.summary)}</p>` : ''}
+      ${t.why ? `<div class="tourq">Why it exists</div><p class="tourp">${esc(t.why)}</p>` : ''}
+      ${t.asked === false ? '<p class="warn">You did not ask for this part. Decide if you want it.</p>' : ''}
+      ${fl.length ? `<div class="tourq">How it is used (${fl.length})</div><div class="fx">${fl.map(f => `<a data-flow="${esc(f.id)}" class="chip c-${f.kind === 'async' ? 'async' : f.kind === 'route' ? 'route' : f.kind === 'logic' ? 'logic' : 'migration'}">${esc(short(f.title, 50))}</a>`).join('')}</div>` : ''}
+      ${fx.length ? `<div class="tourq">What it touches</div><div class="fx">${fx.map(chip).join('')}</div>` : ''}
+      <div class="tourq">Next</div><p class="tourp">${fl.length ? `We follow ${fl.length === 1 ? 'it' : `each of the ${fl.length} uses`} from the entry point down to the data, one per screen.` : `${nKey} key piece${nKey === 1 ? '' : 's'} of code, then the small stuff.`}</p>`;
+  } else if (st.kind === 'flow') {
+    const f = r.flows.find(x => x.id === st.fid);
+    const fx = uniqFacts(f.facts.filter(x => x.kind !== 'route' && x.kind !== 'trigger'));
+    body = `<div class="tourq">${f.kind === 'route' ? 'When someone calls' : f.kind === 'async' ? 'When this job / event runs' : 'When this runs'}</div>
+      <div class="tourbig"><span class="mono">${esc(f.title)}</span></div>
+      ${f.ai ? `<p class="tourp">${esc(f.ai)}</p>` : ''}
+      ${fx.length ? `<div class="fx">${fx.map(chip).join('')}</div>` : ''}
+      <div class="tourq">Step by step</div>
+      <div class="tourflow">${st.ids.map((id, k) => { const u = U(id), old = st.seen.has(id), open = u.core && !old;
+        if (u.core && old) S.open.add('closed:' + id); // shown earlier: start folded
+        return `<div class="unit${open ? ' open' : ''}" data-unit="${esc(id)}"><div class="usum" data-open="${u.core ? 'closed:' : 'unit:'}${esc(id)}"><span class="stepno">${k + 1}</span>${sayMark(u)}<b>${esc(u.name)}</b> — ${esc(say(u))}${old ? ' <span class="muted">(seen before)</span>' : ''}</div><div class="ub"></div></div>`; }).join('')}</div>`;
+  } else if (st.kind === 'unit') {
+    const u = U(st.id), from = callersOf(st.id), to = u.calls.map(U).filter(Boolean);
+    const link = x => `<a data-tourunit="${esc(x.id)}">${esc(x.name)}</a>`;
+    body = `<div class="tourbig">${esc(say(u))}</div>
+      <div class="tourchain">${from.length ? `<span class="muted">called by</span> ${from.slice(0, 3).map(link).join(', ')} <span class="arr">→</span> ` : ''}<b>${esc(u.name)}</b>${to.length ? ` <span class="arr">→</span> <span class="muted">calls</span> ${to.slice(0, 4).map(link).join(', ')}` : ''}</div>
+      ${u.facts.length ? `<div class="fx">${uniqFacts(u.facts).map(chip).join('')}</div>` : ''}
+      <div class="unit"><div class="uh"><a class="loc" data-file="${esc(u.file)}" data-line="${u.start}">${esc(u.file)}:${u.start}</a><span class="st st-${u.change ?? 'unchanged'}">${u.change ?? 'unchanged'}</span></div><div class="ub" id="tourcode"></div></div>`;
+  } else if (st.kind === 'small') {
+    body = `<div class="tourbig">The small stuff</div><p class="tourp">Simple pieces: pass-throughs, wiring, helpers. One line each; click one to see its code.</p>
+      <div class="toursmall">${st.ids.map(id => { const u = U(id); return `<div class="unit" data-unit="${esc(id)}"><div class="usum" data-open="unit:${esc(id)}">${sayMark(u)}<b>${esc(u.name)}</b> — ${esc(say(u))}</div><div class="ub"></div></div>`; }).join('')}</div>`;
+  } else if (st.kind === 'check') {
+    const n = r.notes;
+    body = `<div class="tourbig">Before you own it, check these</div>
+      ${n.questions?.length ? `<ul class="qs">${n.questions.map(q => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
+      ${n.decisions?.length ? `<div class="tourq">Choices made for you</div><div class="decs">${n.decisions.map(d => `<div class="dec"><b>${esc(d.chose)}</b>${d.instead ? ` <span class="muted">instead of</span> ${esc(d.instead)}` : ''}${d.why ? `<div class="muted">${esc(d.why)}</div>` : ''}</div>`).join('')}</div>` : ''}`;
+  } else {
+    body = `<div class="tourbig">That's the whole change.</div><p class="tourp">You've seen ${r.tasks.length} part${r.tasks.length === 1 ? '' : 's'} and every changed piece of code. The overview and Files tab stay there for looking things up.</p>`;
+  }
+  $('#view').innerHTML = `<div class="tour">
+    <div class="tourbar"><div style="width:${pct}%"></div></div>
+    <div class="tourtop"><a href="#/">✕ Exit tour</a>${where}</div>
+    ${body}${nav}</div>`;
+  if (st.kind === 'flow') await Promise.all(st.ids.filter(id => U(id).core && !st.seen.has(id)).map(fillUnit));
+  if (st.kind === 'unit') {
+    const u = U(st.id), fd = await fileData(u.file).catch(() => null), range = fd?.unitRows[st.id];
+    $('#tourcode').innerHTML = range ? LEGEND + await codeHtml(fd.rows.slice(range[0], range[1] + 1), fd.lang, fd.effects, fd.shorts) : '<div class="collapse">code not available</div>';
+  }
+}
+document.addEventListener('keydown', e => {
+  if (!location.hash.startsWith('#/tour/') || e.target.closest('input')) return;
+  const i = +location.hash.slice(7) || 0;
+  if (e.key === 'ArrowRight') goTour(i + 1);
+  if (e.key === 'ArrowLeft' && i > 0) goTour(i - 1);
+});
+
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-wt],[data-task],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
+  const t = e.target.closest('[data-tour],[data-tourunit],[data-goto],[data-wt],[data-task],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
   if (!t) return;
   if (t.dataset.wt) { S.wt = t.dataset.wt; store.set('wt', S.wt); S.review = null; S.sig = null; S.lastSigChange = 0; renderSide(); go('#/'); return loadReview(); }
+  if (t.dataset.tour) return goTour(+t.dataset.tour);
+  if (t.dataset.goto) return go(t.dataset.goto);
+  if (t.dataset.tourunit) { const k = tourSteps().findIndex(x => x.id === t.dataset.tourunit); return k >= 0 ? goTour(k) : goFlow(S.review.flows.find(f => f.units.includes(t.dataset.tourunit))?.id); }
   if (t.dataset.task) return goTask(t.dataset.task);
   if (t.dataset.flow) return goFlow(t.dataset.flow);
   if (t.dataset.file) return goFile(t.dataset.file, t.dataset.line);
