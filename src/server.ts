@@ -256,7 +256,6 @@ createServer(async (req, res) => {
     if (!local(req.headers.host) || !local(origin)) return send(res, 403, { error: 'forbidden host/origin' });
     if (url.pathname === '/') return serveStatic(res, join(ROOT, 'public'), 'index.html');
     if (url.pathname.startsWith('/vs/')) return serveStatic(res, join(ROOT, 'node_modules/monaco-editor/min/vs'), url.pathname.slice(4));
-    if (url.pathname === '/mermaid.min.js') return serveStatic(res, join(ROOT, 'node_modules/mermaid/dist'), 'mermaid.min.js');
     if (!url.pathname.startsWith('/api/')) return serveStatic(res, join(ROOT, 'public'), url.pathname.slice(1));
 
     if (url.pathname === '/api/worktrees') return send(res, 200, { roots: config.roots, worktrees: await getWorktrees(q.has('force')) });

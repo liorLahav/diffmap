@@ -178,7 +178,7 @@ async function jscpd(root: string, changed: Map<string, ChangedFile>, projectCfg
   const out = join(tmpdir(), 'diffmap-jscpd-' + sha(root + Date.now()).slice(0, 10));
   try {
     await run(process.execPath, [JSCPD, '.', '--silent', '--reporters', 'json', '--output', out, ...(projectCfg ? [] // the project's .jscpd.json sets the limits and ignores
-      : ['--min-lines', '6', '--ignore', '**/node_modules/**,**/dist/**,**/build/**,**/*.min.js,**/generated/**,**/package-lock.json,**/*.lock'])], root);
+      : ['--min-lines', '6', '--ignore', '**/node_modules/**,**/dist/**,**/build/**,**/*.min.js,**/generated/**,**/package-lock.json,**/*.lock,**/*.svg'])], root);
     const j = JSON.parse(readFileSync(join(out, 'jscpd-report.json'), 'utf8'));
     const found: Finding[] = [];
     for (const d of j.duplicates ?? []) {
