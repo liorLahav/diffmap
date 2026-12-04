@@ -200,7 +200,7 @@ function taskCard(t, i) {
     </div></div>`;
 }
 
-const LEGEND = '<div class="fxlegend"><span class="fx-db">DB</span><span class="fx-async">queue / event</span><span class="fx-http">outside call</span><span class="fx-route">route</span><span class="fx-guard">fails / stops</span><span class="cutk">⋯ hidden noise (hover)</span></div>';
+const LEGEND = '<div class="fxlegend"><span class="fx-db">DB</span><span class="fx-async">queue / event</span><span class="fx-http">outside call</span><span class="fx-route">route</span><span class="fx-svc">calls other code</span><span class="fx-guard">fails / stops / catches</span><span class="fx-access">checks access</span><span class="fx-cfg">reads a setting</span><span class="cutk">⋯ hidden details (point to see)</span></div>';
 async function renderTask(tid) {
   const t = S.review.tasks.find(x => x.id === tid);
   if (!t) { go('#/'); return; }
@@ -210,8 +210,9 @@ async function renderTask(tid) {
   const meta = p => S.review.files.find(f => f.path === p);
   $('#view').innerHTML = `
     <div class="crumbs"><a href="#/">← Overview</a></div>
-    <div class="flowhead"><h1>${esc(t.title)}</h1><button class="tourbtn small" data-tour="${tourSteps().findIndex(x => x.kind === 'task' && S.review.tasks[x.ti] === t)}">▶ Walk me through this task</button>${t.asked === false ? '<span class="st st-extra">not asked</span>' : ''}</div>
+    <div class="flowhead"><h1>${esc(t.title)}</h1><button class="tourbtn small" data-tour="${tourSteps().findIndex(x => x.kind === 'task' && S.review.tasks[x.ti] === t)}">▶ Tour this part</button>${t.asked === false ? '<span class="st st-extra">not asked</span>' : ''}</div>
     ${t.summary ? `<div class="sum">${esc(t.summary)}</div>` : ''}${t.why ? `<div class="why">${esc(t.why)}</div>` : ''}
+    ${t.how ? `<div class="tourq">How it was done</div><p class="tourp">${esc(t.how)}</p>` : ''}${riskList(t.risks ?? [])}
     ${fl.length ? `<div class="fx">Runs from: ${fl.map(f => `<a data-flow="${esc(f.id)}" class="chip c-${f.kind === 'async' ? 'async' : f.kind === 'route' ? 'route' : f.kind === 'logic' ? 'logic' : 'migration'}">${esc(short(f.title, 50))}</a>`).join('')}</div>` : ''}
     ${LEGEND}
     <div id="units">${t.read.map(unitShell).join('')}</div>
@@ -237,7 +238,7 @@ async function renderOverview() {
   const n = r.notes;
   $('#view').innerHTML = `
     <div class="headline">${esc(n?.goal || r.headline || fallbackHeadline(r))}</div>
-    ${r.tasks.length ? `<button class="tourbtn" data-tour="0">▶ Walk me through it <span>${tourSteps().length} steps · ← → keys</span></button>` : ''}
+    ${r.tasks.length ? `<button class="tourbtn" data-tour="0">▶ Start the guided tour <span>${tourSteps().length} steps · ← → keys</span></button>` : ''}
     ${n?.error ? `<div class="warn">.diffmap/notes.json is not valid JSON: ${esc(n.error)}</div>` : ''}
     ${n?.stale?.length ? `<div class="warn">Notes are older than ${n.stale.length} changed file${n.stale.length > 1 ? 's' : ''}. Run /diffmap-notes again in that session.</div>` : ''}
     ${!n && !r.headline && r.claude.enabled ? '<div class="muted">Plain-English summaries appear when Claude finishes. Run /diffmap-notes in the session that made the change to group it by task.</div>' : ''}
@@ -339,7 +340,15 @@ const FX_CLASS = { db: 'db', publish: 'async', trigger: 'async', http: 'http', r
 function effectOf(r, effects) {
   const f = r.n && effects?.[r.n];
   if (f && r.t !== '-') return { cls: FX_CLASS[f.kind] ?? 'logic', tag: (FX_LABEL[f.kind] ?? (x => x.text))(f) };
-  if (/^\s*throw\b|\bthrow new\b|\breturn\s+(null|undefined|false)\b/.test(r.s)) return { cls: 'guard', tag: /throw/.test(r.s) ? 'fails' : 'stops' };
+  if (r.t === '-' || /^\s*(\/\/|\*|\/\*)/.test(r.s)) return null;
+  let m;
+  if (/^\s*throw\b|\bthrow new\b/.test(r.s)) return { cls: 'guard', tag: 'fails here' };
+  if (/\breturn\s+(null|undefined|false)\b/.test(r.s)) return { cls: 'guard', tag: 'stops early' };
+  if (/\bcatch\s*\(|\.catch\(|\bcatch\s*\{/.test(r.s)) return { cls: 'guard', tag: 'catches errors' };
+  if (/@(UseGuards|Roles|Authorized|Auth|Public|Permissions)\b|\b(isAdmin|hasRole|canAccess|authorize|requireAuth)\s*\(/.test(r.s)) return { cls: 'access', tag: 'checks access' };
+  if ((m = /process\.env\.(\w+)|\bconfig(?:Service)?\.get\w*\(\s*['"`]([\w.]+)/.exec(r.s))) return { cls: 'cfg', tag: 'reads setting ' + (m[1] ?? m[2]) };
+  // a call into another class of this app: the place where this code hands work to someone else
+  if ((m = /\bthis\.(\w*(?:Service|Client|Gateway|Api|Provider|Manager|Handler|Facade|UseCase))\.(\w+)\s*\(/i.exec(r.s))) return { cls: 'svc', tag: `calls ${m[1]}.${m[2]}` };
   return null;
 }
 // each ⋯ in the coloured html gets the text it replaced as a tooltip
@@ -387,6 +396,7 @@ async function renderFlow(fid) {
     <div class="crumbs"><a href="#/">← Overview</a></div>
     <div class="flowhead"><span class="kind k-${f.kind}">${KIND[f.kind]}</span><h1>${esc(f.title)}</h1><span class="st st-${f.status}">${f.status}</span></div>
     ${f.ai ? `<div class="sum">${esc(f.ai)}</div>` : ''}
+    ${riskList([f.risk, ...staticRisks(f.facts)].filter(Boolean))}
     <div class="fx">${uniqFacts(f.facts.filter(x => x.kind !== 'route' && x.kind !== 'trigger')).map(chip).join('')}</div>
     <div class="split"><div class="diagram" id="fd"></div><div id="units">${LEGEND}${f.units.map(id => unitShell(id)).join('')}</div></div>`;
   const g = graph('TD');
@@ -518,6 +528,20 @@ function tourSteps() {
   return steps;
 }
 const goTour = i => go('#/tour/' + i);
+// risks a reader can see from the facts alone (Claude / notes add the deeper ones)
+function staticRisks(facts) {
+  const out = [], host = new Set(), q = new Set(), w = new Set();
+  for (const f of facts) {
+    if (f.kind === 'http') host.add(f.target.replace(/^\w+ /, ''));
+    if (f.kind === 'publish') q.add(f.target);
+    if (f.kind === 'db' && f.op === 'write') w.add(f.target);
+  }
+  for (const h of host) out.push(`If ${h} is down or slow, this step fails. Check the timeout and the error path.`);
+  for (const t of q) out.push(`The work after "${t}" runs later, in another process. The caller does not see errors from it.`);
+  if (w.size > 1) out.push(`It writes to ${w.size} stores (${[...w].join(', ')}). If one write fails, the other writes stay. Check for a transaction.`);
+  return out;
+}
+const riskList = rs => rs.length ? `<div class="tourq">What can break it</div><ul class="risks">${rs.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
 function callersOf(id) { return Object.values(S.review.units).filter(u => u.calls.includes(id)); }
 
 async function renderTour(i) {
@@ -532,9 +556,9 @@ async function renderTour(i) {
   const where = t ? `<div class="tourwhere">Task ${st.ti + 1} of ${r.tasks.length} · ${esc(t.title)}</div>` : '';
   let body = '';
   if (st.kind === 'intro') {
-    body = `<div class="tourq">What is this change?</div>
+    body = `<div class="tourq">What the change does</div>
       <div class="tourbig">${esc(r.notes?.goal || r.headline || fallbackHeadline(r))}</div>
-      <div class="tourq">It has ${r.tasks.length} part${r.tasks.length === 1 ? '' : 's'}. We'll go through them in this order:</div>
+      <div class="tourq">It has ${r.tasks.length} part${r.tasks.length === 1 ? '' : 's'}. You read them in this order:</div>
       <ol class="tourtoc">${r.tasks.map(x => `<li><b>${esc(x.title)}</b>${x.summary ? ` <span class="muted">— ${esc(x.summary)}</span>` : ''}</li>`).join('')}</ol>`;
   } else if (st.kind === 'task') {
     const fl = t.flows.map(id => r.flows.find(f => f.id === id)).filter(f => f && f.status !== 'affected');
@@ -543,21 +567,24 @@ async function renderTour(i) {
     body = `<div class="tourbig">${esc(t.title)}</div>
       ${t.summary ? `<p class="tourp">${esc(t.summary)}</p>` : ''}
       ${t.why ? `<div class="tourq">Why it exists</div><p class="tourp">${esc(t.why)}</p>` : ''}
-      ${t.asked === false ? '<p class="warn">You did not ask for this part. Decide if you want it.</p>' : ''}
-      ${fl.length ? `<div class="tourq">How it is used (${fl.length})</div><div class="fx">${fl.map(f => `<a data-flow="${esc(f.id)}" class="chip c-${f.kind === 'async' ? 'async' : f.kind === 'route' ? 'route' : f.kind === 'logic' ? 'logic' : 'migration'}">${esc(short(f.title, 50))}</a>`).join('')}</div>` : ''}
+      ${t.how ? `<div class="tourq">How it was done</div><p class="tourp">${esc(t.how)}</p>` : ''}
+      ${riskList(t.risks ?? [])}
+      ${t.asked === false ? '<p class="warn">You did not ask for this part. Decide if you want to keep it.</p>' : ''}
+      ${fl.length ? `<div class="tourq">Where it starts (${fl.length})</div><div class="fx">${fl.map(f => `<a data-flow="${esc(f.id)}" class="chip c-${f.kind === 'async' ? 'async' : f.kind === 'route' ? 'route' : f.kind === 'logic' ? 'logic' : 'migration'}">${esc(short(f.title, 50))}</a>`).join('')}</div>` : ''}
       ${fx.length ? `<div class="tourq">What it touches</div><div class="fx">${fx.map(chip).join('')}</div>` : ''}
-      <div class="tourq">Next</div><p class="tourp">${fl.length ? `We follow ${fl.length === 1 ? 'it' : `each of the ${fl.length} uses`} from the entry point down to the data, one per screen.` : `${nKey} key piece${nKey === 1 ? '' : 's'} of code, then the small stuff.`}</p>`;
+      <div class="tourq">Next</div><p class="tourp">${fl.length ? `You follow ${fl.length === 1 ? 'the entry point' : `each of the ${fl.length} entry points`} from the start to the data. One entry point on each screen.` : `You read ${nKey} important part${nKey === 1 ? '' : 's'} of the code. Then you read the small parts.`}</p>`;
   } else if (st.kind === 'flow') {
     const f = r.flows.find(x => x.id === st.fid);
     const fx = uniqFacts(f.facts.filter(x => x.kind !== 'route' && x.kind !== 'trigger'));
-    body = `<div class="tourq">${f.kind === 'route' ? 'When someone calls' : f.kind === 'async' ? 'When this job / event runs' : 'When this runs'}</div>
+    body = `<div class="tourq">${f.kind === 'route' ? 'Starts when a client calls' : f.kind === 'async' ? 'Starts when this job or event runs' : f.kind === 'migration' || f.kind === 'schema' ? 'Changes the database' : 'Starts here'}</div>
       <div class="tourbig"><span class="mono">${esc(f.title)}</span></div>
       ${f.ai ? `<p class="tourp">${esc(f.ai)}</p>` : ''}
       ${fx.length ? `<div class="fx">${fx.map(chip).join('')}</div>` : ''}
+      ${riskList([f.risk, ...staticRisks(f.facts)].filter(Boolean))}
       <div class="tourq">Step by step</div>
       <div class="tourflow">${st.ids.map((id, k) => { const u = U(id), old = st.seen.has(id), open = u.core && !old;
         if (u.core && old) S.open.add('closed:' + id); // shown earlier: start folded
-        return `<div class="unit${open ? ' open' : ''}" data-unit="${esc(id)}"><div class="usum" data-open="${u.core ? 'closed:' : 'unit:'}${esc(id)}"><span class="stepno">${k + 1}</span>${sayMark(u)}<b>${esc(u.name)}</b> — ${esc(say(u))}${old ? ' <span class="muted">(seen before)</span>' : ''}</div><div class="ub"></div></div>`; }).join('')}</div>`;
+        return `<div class="unit${open ? ' open' : ''}" data-unit="${esc(id)}"><div class="usum" data-open="${u.core ? 'closed:' : 'unit:'}${esc(id)}"><span class="stepno">${k + 1}</span>${sayMark(u)}<b>${esc(u.name)}</b> — ${esc(say(u))}${old ? ' <span class="muted">(you read this before)</span>' : ''}</div><div class="ub"></div></div>`; }).join('')}</div>`;
   } else if (st.kind === 'unit') {
     const u = U(st.id), from = callersOf(st.id), to = u.calls.map(U).filter(Boolean);
     const link = x => `<a data-tourunit="${esc(x.id)}">${esc(x.name)}</a>`;
@@ -566,15 +593,15 @@ async function renderTour(i) {
       ${u.facts.length ? `<div class="fx">${uniqFacts(u.facts).map(chip).join('')}</div>` : ''}
       <div class="unit"><div class="uh"><a class="loc" data-file="${esc(u.file)}" data-line="${u.start}">${esc(u.file)}:${u.start}</a><span class="st st-${u.change ?? 'unchanged'}">${u.change ?? 'unchanged'}</span></div><div class="ub" id="tourcode"></div></div>`;
   } else if (st.kind === 'small') {
-    body = `<div class="tourbig">The small stuff</div><p class="tourp">Simple pieces: pass-throughs, wiring, helpers. One line each; click one to see its code.</p>
+    body = `<div class="tourbig">Small parts</div><p class="tourp">These parts only pass data on, connect parts, or help other parts. Click a part to see its code.</p>
       <div class="toursmall">${st.ids.map(id => { const u = U(id); return `<div class="unit" data-unit="${esc(id)}"><div class="usum" data-open="unit:${esc(id)}">${sayMark(u)}<b>${esc(u.name)}</b> — ${esc(say(u))}</div><div class="ub"></div></div>`; }).join('')}</div>`;
   } else if (st.kind === 'check') {
     const n = r.notes;
-    body = `<div class="tourbig">Before you own it, check these</div>
+    body = `<div class="tourbig">Check these before you accept the change</div>
       ${n.questions?.length ? `<ul class="qs">${n.questions.map(q => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
-      ${n.decisions?.length ? `<div class="tourq">Choices made for you</div><div class="decs">${n.decisions.map(d => `<div class="dec"><b>${esc(d.chose)}</b>${d.instead ? ` <span class="muted">instead of</span> ${esc(d.instead)}` : ''}${d.why ? `<div class="muted">${esc(d.why)}</div>` : ''}</div>`).join('')}</div>` : ''}`;
+      ${n.decisions?.length ? `<div class="tourq">Choices the agent made for you</div><div class="decs">${n.decisions.map(d => `<div class="dec"><b>${esc(d.chose)}</b>${d.instead ? ` <span class="muted">instead of</span> ${esc(d.instead)}` : ''}${d.why ? `<div class="muted">${esc(d.why)}</div>` : ''}</div>`).join('')}</div>` : ''}`;
   } else {
-    body = `<div class="tourbig">That's the whole change.</div><p class="tourp">You've seen ${r.tasks.length} part${r.tasks.length === 1 ? '' : 's'} and every changed piece of code. The overview and Files tab stay there for looking things up.</p>`;
+    body = `<div class="tourbig">You read the full change.</div><p class="tourp">You read ${r.tasks.length} part${r.tasks.length === 1 ? '' : 's'} and all the changed code. Use the Overview and Files tabs to find code again.</p>`;
   }
   $('#view').innerHTML = `<div class="tour">
     <div class="tourbar"><div style="width:${pct}%"></div></div>

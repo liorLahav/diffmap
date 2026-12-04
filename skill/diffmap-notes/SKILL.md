@@ -24,6 +24,8 @@ You wrote (or just finished) a change in this git worktree. You know why each pa
       "title": "Workers can take an open gig",
       "why": "Why this part exists: which user request it serves, or what breaks without it.",
       "summary": "What it does, under 15 words.",
+      "how": "How you did it, in 1-3 sentences: the approach, the key step, where the data goes.",
+      "risks": ["What can break it. Example: two workers take the same gig at the same time; nothing locks it."],
       "asked": true,
       "files": ["src/gigs/gigs.resolver.ts"],
       "units": ["src/gigs/gigs.service.ts#GigsService.takeGig"]
@@ -46,7 +48,14 @@ Rules:
 - **units**: one line for EVERY changed function, method, class or exported const, keyed `path#Name` (`path#Class.method` for methods, `path#Class` for a class header, `path#fnName` for functions/consts). Paths are repo-relative with `/`. Say what it does; if it changed, what changed. Max ~15 words, plain words.
 - **decisions**: choices the user did not ask for (defaults, limits, libraries, error handling, shortcuts). Three short parts.
 - **questions**: things the reader must check or decide. Questions, not fixes.
-- Plain short sentences. No filler.
+- `how`: the reader knows the goal but not how you reached it. Name the approach and the key step.
+- `risks`: 0-3 per task. Real ways this breaks: missing checks, bad input, outside service down, partial writes, races, changed behaviour for old callers. Not generic advice.
+
+## Wording: ASD-STE100 Simplified Technical English
+- Max 20 words per sentence. One idea per sentence.
+- Active voice, present tense. Say who does the action ("The service saves the gig").
+- Simple, common words. No idioms, no filler ("basically", "handles", "leverages", "ensures").
+- Use the same word for the same thing every time.
 
 ## Finish
 

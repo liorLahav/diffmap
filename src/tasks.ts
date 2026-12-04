@@ -6,13 +6,13 @@ import { isTest } from './analyze.ts';
 
 export interface Notes {
   goal?: string;
-  tasks?: { id?: string; title: string; why?: string; summary?: string; asked?: boolean; files?: string[]; units?: string[] }[];
+  tasks?: { id?: string; title: string; why?: string; summary?: string; how?: string; risks?: string[]; asked?: boolean; files?: string[]; units?: string[] }[];
   units?: Record<string, string>;
   decisions?: { chose: string; instead?: string; why?: string; file?: string }[];
   questions?: string[];
 }
 export interface Task {
-  id: string; title: string; why?: string; summary?: string; asked?: boolean; source: 'notes' | 'auto';
+  id: string; title: string; why?: string; summary?: string; how?: string; risks?: string[]; asked?: boolean; source: 'notes' | 'auto';
   files: string[];   // every changed file in the task (code or not)
   read: string[];    // changed code units, in reading order (entry points first, then call order)
   flows: string[];   // flow ids that run this task's code
@@ -44,7 +44,7 @@ export function buildTasks(files: Map<string, FileInfo>, changedPaths: string[],
     const claimedUnit = new Map<string, string>();
     notes.tasks.forEach((t, i) => {
       const id = t.id || `task-${i + 1}`;
-      groups.set(id, { task: { id, title: t.title, why: t.why, summary: t.summary, asked: t.asked, source: 'notes' }, files: new Set(), units: new Set() });
+      groups.set(id, { task: { id, title: t.title, why: t.why, summary: t.summary, how: t.how, risks: t.risks, asked: t.asked, source: 'notes' }, files: new Set(), units: new Set() });
       for (const u of t.units ?? []) if (byId.has(u)) claimedUnit.set(u, id);
     });
     notes.tasks.forEach((t, i) => {

@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 
-const CACHE_FILE = fileURLToPath(new URL('../.cache/summaries.json', import.meta.url));
-interface Cache { units: Record<string, string>; flows: Record<string, string>; headlines: Record<string, string> }
+const CACHE_FILE = fileURLToPath(new URL('../.cache/summaries-ste.json', import.meta.url));
+interface Cache { units: Record<string, string>; flows: Record<string, string>; risks: Record<string, string>; headlines: Record<string, string> }
 export const cache: Cache = (() => {
-  try { return JSON.parse(readFileSync(CACHE_FILE, 'utf8')); } catch { return { units: {}, flows: {}, headlines: {} }; }
+  try { return JSON.parse(readFileSync(CACHE_FILE, 'utf8')); } catch { return { units: {}, flows: {}, risks: {}, headlines: {} }; }
 })();
 const save = () => { mkdirSync(dirname(CACHE_FILE), { recursive: true }); writeFileSync(CACHE_FILE, JSON.stringify(cache)); };
 
@@ -45,13 +45,23 @@ export interface Request {
   flows: { key: string; title: string; path: string }[];
 }
 
-const PROMPT = `You explain a code change (often written by an AI agent) to a busy developer who has NOT read it.
-Diff lines start with "+" (added) or "-" (removed). Write plain, short English. Use code names only when they help.
+const PROMPT = `You explain a code change (often written by an AI agent) to a developer who has NOT read it.
+The reader knows what the fix was for. They need to know HOW it was done and WHAT CAN BREAK it.
+Diff lines start with "+" (added) or "-" (removed).
+
+Write in ASD-STE100 Simplified Technical English:
+- Max 20 words per sentence. One idea per sentence.
+- Active voice, present tense. Say who does the action ("The service saves the gig", not "The gig is saved").
+- Simple, common words. No idioms, no filler ("basically", "handles", "leverages", "ensures").
+- Use the same word for the same thing every time.
+- Use code names only when the reader needs them to find the code.
+
 Return ONLY a JSON object, no prose, no markdown fence:
-{"headline": "...", "flows": {"<key>": "..."}, "units": {"<key>": "..."}}
-- headline: 1-2 sentences. What the whole change does for the product, not a file list.
-- flows: one sentence per entry point: what it now does or what changed in it.
-- units: one line each (max ~15 words): what the code does; if it changed, say what changed.
+{"headline": "...", "flows": {"<key>": "..."}, "risks": {"<key>": "..."}, "units": {"<key>": "..."}}
+- headline: 1-2 sentences. What the whole change does, and how.
+- flows: one sentence per entry point: what happens, step by step, when it runs.
+- risks: one sentence per entry point: the most likely way this breaks (bad input, missing check, outside service down, partial write, race). Write "" if nothing stands out.
+- units: one sentence each: what the code does. If it changed, say what changed.
 `;
 
 /** Runs one Claude call for everything missing; results land in the cache. One job per worktree at a time. */
@@ -72,6 +82,7 @@ export function summarize(jobKey: string, req: Request) {
     const json = JSON.parse(/\{[\s\S]*\}/.exec(text)?.[0] ?? '{}');
     for (const [k, v] of Object.entries(json.units ?? {})) if (typeof v === 'string') cache.units[k] = v;
     for (const [k, v] of Object.entries(json.flows ?? {})) if (typeof v === 'string') cache.flows[k] = v;
+    for (const [k, v] of Object.entries(json.risks ?? {})) if (typeof v === 'string') (cache.risks ??= {})[k] = v;
     if (json.headline) cache.headlines[req.headlineKey] = json.headline;
     save();
     jobs.set(jobKey, { state: 'idle', version: job.version + 1 });

@@ -218,3 +218,7 @@ pre.err { color: var(--delm); white-space: pre-wrap; font-size: 11px; }
 .tourflow .unit.open .usum { border-bottom: 1px solid var(--line); }
 .stepno { display: inline-grid; place-items: center; width: 20px; height: 20px; margin-right: 8px; border-radius: 50%; background: #37373d; color: var(--bright); font-size: 11px; }
 .tourbig .mono { font-size: inherit; }
+.risks { margin: 0 0 6px; padding: 0; list-style: none; max-width: 760px; }
+.risks li { position: relative; padding: 6px 10px 6px 28px; margin-bottom: 4px; font-size: 14px; line-height: 1.45; background: #2e2416; border-left: 3px solid #ff8a3d; border-radius: 0 4px 4px 0; color: #f0dcc4; }
+.risks li::before { content: '!'; position: absolute; left: 10px; top: 6px; font-weight: 700; color: #ff8a3d; }
+.fx-svc { --fxc: #9cdcfe; } .fx-access { --fxc: #89d185; } .fx-cfg { --fxc: #b8b8b8; }

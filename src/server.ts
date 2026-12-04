@@ -132,7 +132,7 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
     wt, base: { label: base.label, from: base.from.slice(0, 8), to: base.to?.slice(0, 8) }, sig,
     stats: { files: fileList.length, add: fileList.reduce((s, f) => s + f.add, 0), del: fileList.reduce((s, f) => s + f.del, 0) },
     headline: cache.headlines[sig.split(':')[0]],
-    flows: flows.map(f => ({ ...f, ai: cache.flows[flowKey(f)] })),
+    flows: flows.map(f => ({ ...f, ai: cache.flows[flowKey(f)], risk: cache.risks?.[flowKey(f)] })),
     units, files: fileList, tasks,
     notes: notes ? { goal: notes.goal, decisions: notes.decisions ?? [], questions: notes.questions ?? [], stale } : notesError ? { error: notesError } : undefined,
   };
@@ -145,7 +145,7 @@ function withClaude(key: string, r: Review) {
   // re-apply cached summaries (they may have arrived after the review was built)
   const m = r.model as { headline?: string; flows: { ai?: string; id: string }[]; units: Record<string, { ai?: string }> };
   m.headline = cache.headlines[r.claudeReq.headlineKey];
-  for (const f of m.flows) f.ai = cache.flows[r.flowKeys.get(f.id)!];
+  for (const f of m.flows as { ai?: string; risk?: string; id: string }[]) { f.ai = cache.flows[r.flowKeys.get(f.id)!]; f.risk = cache.risks?.[r.flowKeys.get(f.id)!]; }
   for (const [id, k] of r.unitKeys) if (m.units[id]) m.units[id].ai = cache.units[k];
   const job = jobOf(key);
   const missing = r.claudeReq.units.filter(u => !cache.units[u.key]).length + r.claudeReq.flows.filter(f => !cache.flows[f.key]).length
