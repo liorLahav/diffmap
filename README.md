@@ -14,6 +14,7 @@ npm start          # opens http://localhost:4317
 - **English for each line:** click a changed line, or **Explain each line in English** on a code block. Claude (haiku, `DIFFMAP_LINE_MODEL`) writes one sentence under each added line, and what each removed line did. Cached.
 - **Ask Claude:** **Ask Claude about this** on a code block, select code and click the button that appears, or **Ask Claude** in the top bar. Claude Code runs in the worktree with read-only tools (Read, Grep, Glob) and keeps the conversation.
 - **GitHub pull requests (read-only):** each repo with a GitHub `origin` lists its open PRs on the left. **Mine / All** filters by author; your login comes from `gh`, else your git `user.name` (edit it under the buttons). Click one: diffmap fetches it into `refs/diffmap/pr/N` and shows it like any change (base: `pr:N` = what GitHub shows). The overview and tour start with the PR title, author, description and the issues it fixes. Private repos need `gh auth login`; public repos work without it.
+- **Checks:** **Biome** lints the new text of changed files and reports problems only on added lines (red wavy line + `⚠ rule` tag, and a Checks list in the overview and tour). It uses the repo's `biome.json` if it has one (JSON only, so a PR can't run code). **Your written rules:** if the repo has `CLAUDE.md` / `AGENTS.md`, click *Check the change against CLAUDE.md*: Claude lists added lines that break those rules (`✎` tag).
 - **Wording:** all summaries (Claude and `/diffmap-notes`) follow ASD-STE100 Simplified Technical English: max 20 words per sentence, active voice, simple words. **Shorten code** (top bar) hides types, decorators, `private readonly`, `as X` casts and long object/array literals behind `⋯`; hover to see them.
 - **Overview:** what the change does, then **"Read in this order"**: one card per entry point (route, job/event handler, migration/schema, other changed logic), with what it touches (tables, queues, outside calls). Unchanged routes that now run changed code are listed after them. Then a map of the whole change.
 - **Flow reader:** click a card: a diagram plus the code in call order (route → service → repository). Changed core logic is shown as code. Helpers, unchanged code, imports and types are folded to one line; click to expand.
@@ -35,4 +36,4 @@ DB: Prisma, TypeORM repositories/`@InjectRepository`, Mongoose `@InjectModel`, S
 Outside calls: `fetch`, axios, got, Nest `HttpService`, `ClientProxy.send/emit`.
 Calls are followed through `this.service.x()` (constructor types, including interface → implementing class), imports and same-file functions.
 
-Test: `npm test`.
+Test: `npm test`. Lint: `npm run lint` (Biome, `biome.json`). All checks: `npm run check` (typecheck + lint + tests).

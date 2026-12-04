@@ -7,7 +7,8 @@ import { dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 
 const CACHE_FILE = fileURLToPath(new URL('../.cache/summaries-ste.json', import.meta.url));
-interface Cache { units: Record<string, string>; flows: Record<string, string>; risks: Record<string, string>; headlines: Record<string, string>; lines?: Record<string, string> }
+interface Cache { units: Record<string, string>; flows: Record<string, string>; risks: Record<string, string>; headlines: Record<string, string>; lines?: Record<string, string>; rules?: Record<string, RuleHit[]> }
+export interface RuleHit { path: string; line: number; rule: string; message: string }
 export const cache: Cache = (() => {
   try { return JSON.parse(readFileSync(CACHE_FILE, 'utf8')); } catch { return { units: {}, flows: {}, risks: {}, headlines: {} }; }
 })();
@@ -101,7 +102,7 @@ const trivial = (s: string) => /^\s*[{}()[\];,]*\s*$/.test(s);
 export async function explainLines(path: string, rows: { t: string; s: string }[]): Promise<Record<number, string>> {
   cache.lines ??= {};
   const key = (i: number) => sha(path + '\n' + rows[i].t + rows[i].s.trim());
-  const want = rows.map((r, i) => i).filter(i => rows[i].t !== ' ' && !trivial(rows[i].s));
+  const want = rows.map((_r, i) => i).filter(i => rows[i].t !== ' ' && !trivial(rows[i].s));
   const missing = want.filter(i => !cache.lines![key(i)]);
   if (missing.length) {
     const code = rows.map((r, i) => `${String(i).padStart(3)} ${r.t === ' ' ? ' ' : r.t} ${r.s}`).join('\n');
@@ -132,4 +133,30 @@ ${message}`, {
     args: ['--allowedTools', 'Read', 'Grep', 'Glob', '--disallowedTools', 'Edit', 'Write', 'Bash', 'NotebookEdit', ...(session ? ['--resume', session] : [])],
   });
   return { answer: r.result, session: r.session ?? session };
+}
+
+/** Does the change follow the repo's own written rules (CLAUDE.md / AGENTS.md)? One Claude call, on demand, cached. */
+const ruleJobs = new Map<string, { state: 'running' | 'error'; error?: string }>();
+export const rulesJob = (key: string) => cache.rules?.[key] ? { state: 'done' as const } : ruleJobs.get(key) ?? { state: 'idle' as const };
+export function checkRules(key: string, rulesFile: string, rules: string, code: string) {
+  if (!enabled || ruleJobs.get(key)?.state === 'running' || cache.rules?.[key]) return;
+  ruleJobs.set(key, { state: 'running' });
+  const prompt = `These are the rules this repository sets for its code (from ${rulesFile}):
+<rules>
+${rules}
+</rules>
+
+Below is a code change. Lines start with "+" (added), "-" (removed) or " " (context); each line has "path:line" before it.
+List every place where an ADDED line breaks one of the rules above. Only rules that apply to code (skip workflow rules like "commit often").
+Do not report style a linter would catch unless a rule names it. Do not invent rules.
+${STE}
+Return ONLY JSON: [{"path": "...", "line": 12, "rule": "the rule, quoted short", "message": "what breaks it, one sentence"}]. Return [] if nothing breaks a rule.
+
+${code}`;
+  ask(prompt).then(text => {
+    const arr = JSON.parse(/\[[\s\S]*\]/.exec(text)?.[0] ?? '[]');
+    (cache.rules ??= {})[key] = (Array.isArray(arr) ? arr : []).filter(h => h && typeof h.path === 'string').map(h => ({ path: h.path, line: Number(h.line) || 0, rule: String(h.rule ?? ''), message: String(h.message ?? '') }));
+    save();
+    ruleJobs.delete(key);
+  }).catch(e => ruleJobs.set(key, { state: 'error', error: String(e.message ?? e) }));
 }

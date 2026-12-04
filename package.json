@@ -6,7 +6,9 @@
   "description": "Local web UI that maps a git diff: change diagram + skim view",
   "scripts": {
     "start": "node src/server.ts",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test test/*.test.ts",
+    "lint": "biome lint .",
+    "check": "tsc -p . && biome lint . && node --test test/*.test.ts"
   },
   "dependencies": {
     "mermaid": "^11.17.2",
@@ -14,6 +16,7 @@
     "ts-morph": "^28.0.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2"
   }

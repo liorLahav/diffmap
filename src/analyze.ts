@@ -342,7 +342,7 @@ export function callFact(call: import('ts-morph').CallExpression, ctx?: ClassCtx
     const repo = ctx?.repos.get(obj) ?? ctx?.models.get(obj);
     if (repo) return F('db', repo, opOf(method));
     let m = /^(\w+?)(Repository|Repo|Model)$/.exec(obj);
-    if (m && m[1]) return F('db', cap(m[1]), opOf(method));
+    if (m?.[1]) return F('db', cap(m[1]), opOf(method));
     m = /getRepository\((\w+)\)$/.exec(parts.slice(0, -1).join('.'));
     if (m) return F('db', m[1], opOf(method));
     if (/^(manager|entityManager|em)$/i.test(obj) && args[0] && /^[A-Z]\w*$/.test(a0)) return F('db', a0, opOf(method));
@@ -593,7 +593,7 @@ export function fileKind(p: string, info?: FileInfo): string {
   if (/\.(md|mdx|txt|rst)$/i.test(p)) return 'docs';
   if (/\.module\.[jt]s$|(^|\/)(main|index)\.[jt]s$/.test(p) && info?.units.every(u => u.kind !== 'function' && !u.core)) return 'wiring';
   if (/\.(json|ya?ml|toml|ini)$|(^|\/)(Dockerfile|\.env[^/]*|\.github\/.*)$|\.config\.[cm]?[jt]s$|(^|\/)\.[\w.-]+rc(\.\w+)?$/.test(p)) return 'config';
-  if (isCode(p)) return info && info.units.every(u => u.kind === 'type' || u.kind === 'imports') ? 'types' : 'logic';
+  if (isCode(p)) return info?.units.every(u => u.kind === 'type' || u.kind === 'imports') ? 'types' : 'logic';
   return 'other';
 }
 

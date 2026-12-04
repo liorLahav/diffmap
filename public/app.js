@@ -6,7 +6,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('dm:' + k, JSON.stringify(v)); } catch { /* private mode */ } },
 };
 const S = {
-  en: new Map(), chat: null, pr: store.get('pr', null), prs: {}, minePRs: store.get('minePRs', true), meLogin: store.get('me', ''), wts: [], roots: [], wt: store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
+  en: new Map(), lint: new Map(), chat: null, pr: store.get('pr', null), prs: {}, minePRs: store.get('minePRs', true), meLogin: store.get('me', ''), wts: [], roots: [], wt: store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
   sig: null, cv: -1, lastSigChange: 0, auto: store.get('auto', true), short: store.get('short', true), autoFired: null, fileMode: 'skim', filter: '',
 };
 const U = id => S.review?.units[id];
@@ -74,7 +74,7 @@ async function loadReview() {
 }
 
 async function fileData(path) {
-  if (!S.files.has(path)) S.files.set(path, api('/api/file', { ...P(), path }).then(fd => { fd.rows?.forEach((r, i) => (r.i = i)); return fd; }));
+  if (!S.files.has(path)) S.files.set(path, api('/api/file', { ...P(), path }).then(fd => { fd.rows?.forEach((r, i) => (r.i = i)); S.lint.set(path, fd.lint ?? {}); return fd; }));
   return S.files.get(path);
 }
 
@@ -273,6 +273,7 @@ async function renderOverview() {
     <div class="chips">${big}</div>
     <h2>${r.tasks.length} task${r.tasks.length === 1 ? '' : 's'} in this change${r.tasks[0]?.source === 'auto' ? ' <span class="muted">(grouped by feature folder; no session notes)</span>' : ''}</h2>
     <div class="cards">${r.tasks.map(taskCard).join('')}</div>
+    <h2>Checks</h2><div class="checks">${checksHtml(r)}</div>
     ${n?.questions?.length ? `<h2>Check these</h2><ul class="qs">${n.questions.map(q => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
     ${n?.decisions?.length ? `<h2>Decisions you did not ask for</h2><div class="decs">${n.decisions.map(d => `<div class="dec"><b>${esc(d.chose)}</b>${d.instead ? ` <span class="muted">instead of</span> ${esc(d.instead)}` : ''}${d.why ? `<div class="muted">${esc(d.why)}</div>` : ''}${d.file ? `<a data-file="${esc(d.file)}">${esc(d.file)}</a>` : ''}</div>`).join('')}</div>` : ''}
     ${affected.length ? `<details class="more"><summary>${affected.length} unchanged route/job${affected.length > 1 ? 's' : ''} that now run changed code</summary>
@@ -411,8 +412,8 @@ async function codeHtml(rows, lang, effects, shorts, path) {
   const ch = rows.filter(r => r.t !== ' ' && r.i != null);
   const bar = path ? `<div class="codebar">${ch.length ? `<button class="ghost" data-explain>${ch.some(r => S.en.has(path + ':' + r.i)) ? 'English shown' : 'Explain each line in English'}</button>` : ''}<button class="ghost" data-ask>Ask Claude about this</button></div>` : '';
   return `<div class="code${allNew ? ' allnew' : ''}" data-path="${esc(path ?? '')}">${bar}${rows.map((r, i) => {
-    const fx = effectOf(r, effects);
-    return `<div class="ln t${r.t === ' ' ? 's' : r.t === '+' ? 'a' : 'd'}${fx ? ' fxl fx-' + fx.cls : ''}"${r.i != null ? ` data-i="${r.i}"` : ''}><span class="no">${r.o ?? ''}</span><span class="no">${r.n ?? ''}</span><span class="mk">${r.t === ' ' ? '' : r.t}</span><span class="src">${markCuts(lines[i] ?? '', r.cut)}</span>${fx ? `<span class="fxtag">${esc(fx.tag)}</span>` : ''}</div>${enHtml(path, r)}`;
+    const fx = effectOf(r, effects), lt = r.t !== '-' && r.n ? S.lint.get(path)?.[r.n] : null;
+    return `<div class="ln t${r.t === ' ' ? 's' : r.t === '+' ? 'a' : 'd'}${fx ? ' fxl fx-' + fx.cls : ''}${lt ? ' haslint' : ''}"${r.i != null ? ` data-i="${r.i}"` : ''}><span class="no">${r.o ?? ''}</span><span class="no">${r.n ?? ''}</span><span class="mk">${r.t === ' ' ? '' : r.t}</span><span class="src">${markCuts(lines[i] ?? '', r.cut)}</span>${lt ? lt.map(x => `<span class="linttag ${x.source}" title="${esc(x.message)}">${x.source === 'rules' ? '✎' : '⚠'} ${esc(x.rule)}</span>`).join('') : ''}${fx ? `<span class="fxtag">${esc(fx.tag)}</span>` : ''}</div>${enHtml(path, r)}${lt ? `<div class="en lintmsg">${lt.map(x => `<div><span class="enmk">${x.source === 'rules' ? '✎' : '⚠'}</span>${esc(x.message)}</div>`).join('')}</div>` : ''}`;
   }).join('')}</div>`;
 }
 const foldHtml = (key, sig, what, n, changed) => `<div class="fold ${changed ? 'changed' : ''}" data-open="${esc(key)}" title="click to show the code">
@@ -492,7 +493,7 @@ async function renderFiles(path) {
   const groups = r.tasks.map(t => [t.title, t.files.filter(p => !seen.has(p) && seen.add(p))]);
   groups.push(['Generated / lock files', files.map(f => f.path).filter(p => !seen.has(p))]);
   const list = groups.map(([title, ps]) => {
-    const fs = ps.map(p => files.find(f => f.path === p)).filter(f => f && f.path.toLowerCase().includes(q));
+    const fs = ps.map(p => files.find(f => f.path === p)).filter(f => f?.path.toLowerCase().includes(q));
     return fs.length ? `<div class="g">${esc(title)} (${fs.length})</div>` + fs.map(f => `<div class="fi ${f.path === path ? 'on' : ''}" data-file="${esc(f.path)}" title="${esc(f.path)}">
       <span class="s-${f.status}">${f.status}</span><span class="nm">${esc(f.path)}</span><span class="muted">+${f.add} −${f.del}</span></div>`).join('') : '';
   }).join('');
@@ -554,11 +555,36 @@ function tourSteps() {
     const small = rest.filter(id => !U(id)?.core);
     if (small.length) steps.push({ kind: 'small', ti, ids: small });
   });
-  if (r.notes?.questions?.length || r.notes?.decisions?.length) steps.push({ kind: 'check' });
+  steps.push({ kind: 'check' }); // always: lint + written rules + the notes' questions
   steps.push({ kind: 'done' });
   return steps;
 }
 const goTour = i => go('#/tour/' + i);
+// static checks on added lines: Biome lint + the repo's own written rules (CLAUDE.md / AGENTS.md, via Claude)
+function checksHtml(r) {
+  const c = r.checks ?? {}, lint = c.lint ?? [], rules = c.rules ?? [];
+  const byRule = {};
+  lint.forEach(f => (byRule[f.rule] ??= []).push(f));
+  const loc = f => `<a data-file="${esc(f.path)}" data-line="${f.line}">${esc(f.path.split('/').pop())}:${f.line}</a>`;
+  const lintPart = lint.length ? Object.entries(byRule).sort((a, b) => b[1].length - a[1].length).map(([rule, fs]) => `<div class="chk"><span class="linttag">⚠ ${esc(rule)}</span> <b>${fs.length}×</b> ${esc(fs[0].message)}<div class="chklocs">${fs.slice(0, 12).map(loc).join(' ')}${fs.length > 12 ? ` +${fs.length - 12}` : ''}</div></div>`).join('')
+    : '<div class="muted">Biome found no problems on the added lines.</div>';
+  const st = c.rulesState?.state;
+  const rulesPart = !c.rulesFile ? '<div class="muted">This repo has no CLAUDE.md or AGENTS.md, so there are no written rules to check.</div>'
+    : st === 'done' ? (rules.length ? rules.map(h => `<div class="chk"><span class="linttag rules">✎ ${esc(h.rule)}</span> ${esc(h.message)} <div class="chklocs">${loc(h)}</div></div>`).join('') : `<div class="muted">The change follows the rules in ${esc(c.rulesFile)}.</div>`)
+    : st === 'running' ? `<div class="muted">Claude is checking the change against ${esc(c.rulesFile)}…</div>`
+    : `${st === 'error' ? `<div class="warn">The check failed: ${esc(c.rulesState.error)}</div>` : ''}<button class="ghost" data-rulescheck>Check the change against ${esc(c.rulesFile)}</button>`;
+  return `<div class="tourq">Lint (Biome) on added lines · ${lint.length}</div>${lintPart}
+    <div class="tourq">Your written rules (${esc(c.rulesFile ?? 'none')})${st === 'done' ? ' · ' + rules.length : ''}</div>${rulesPart}`;
+}
+async function runRulesCheck() {
+  await api('/api/rules-check?' + new URLSearchParams(P()), {}, { method: 'POST' }).catch(e => alert(e.message));
+  for (let k = 0; k < 120; k++) { // poll until Claude answers (max ~6 min)
+    await loadReview(); route(true);
+    const st = S.review?.checks?.rulesState?.state;
+    if (st !== 'running') break;
+    await new Promise(r => setTimeout(r, 3000));
+  }
+}
 // the pull request's own words: title, author, description (markdown shown as plain text), linked issues
 function prBlock(pr, full) {
   if (!pr) return '';
@@ -638,8 +664,10 @@ async function renderTour(i) {
     body = `<div class="tourbig">Small parts</div><p class="tourp">These parts only pass data on, connect parts, or help other parts. Click a part to see its code.</p>
       <div class="toursmall">${st.ids.map(id => { const u = U(id); return `<div class="unit" data-unit="${esc(id)}"><div class="usum" data-open="unit:${esc(id)}">${sayMark(u)}<b>${esc(u.name)}</b> — ${esc(say(u))}</div><div class="ub"></div></div>`; }).join('')}</div>`;
   } else if (st.kind === 'check') {
-    const n = r.notes;
+    const n = r.notes ?? {};
     body = `<div class="tourbig">Check these before you accept the change</div>
+      ${checksHtml(r)}
+      ${n.questions?.length ? '<div class="tourq">Open questions</div>' : ''}
       ${n.questions?.length ? `<ul class="qs">${n.questions.map(q => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
       ${n.decisions?.length ? `<div class="tourq">Choices the agent made for you</div><div class="decs">${n.decisions.map(d => `<div class="dec"><b>${esc(d.chose)}</b>${d.instead ? ` <span class="muted">instead of</span> ${esc(d.instead)}` : ''}${d.why ? `<div class="muted">${esc(d.why)}</div>` : ''}</div>`).join('')}</div>` : ''}`;
   } else {
@@ -753,8 +781,9 @@ document.addEventListener('selectionchange', () => {
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-prmine],[data-pr],[data-ask-repo],[data-explain],[data-ask],[data-chatnew],[data-chatclose],.ln[data-i]:not(.ts),[data-tour],[data-tourunit],[data-goto],[data-wt],[data-task],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
+  const t = e.target.closest('[data-rulescheck],[data-prmine],[data-pr],[data-ask-repo],[data-explain],[data-ask],[data-chatnew],[data-chatclose],.ln[data-i]:not(.ts),[data-tour],[data-tourunit],[data-goto],[data-wt],[data-task],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
   if (!t) return;
+  if (t.hasAttribute('data-rulescheck')) return runRulesCheck();
   if (t.dataset.prmine) { S.minePRs = t.dataset.prmine === '1'; store.set('minePRs', S.minePRs); return renderSide(); }
   if (t.dataset.pr) return openPR(t.dataset.prwt, +t.dataset.pr, t);
   if (t.dataset.wt) { S.pr = null; store.set('pr', null); S.wt = t.dataset.wt; store.set('wt', S.wt); S.review = null; S.sig = null; S.lastSigChange = 0; renderSide(); go('#/'); return loadReview(); }

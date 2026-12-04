@@ -8,6 +8,7 @@ export interface PR { number: number; title: string; body: string; author: strin
 let tokenP: Promise<string> | undefined;
 const token = () => (tokenP ??= new Promise(r => execFile('gh', ['auth', 'token'], { windowsHide: true }, (e, out) => r(e ? '' : out.trim()))));
 
+// biome-ignore lint/suspicious/noExplicitAny: raw GitHub JSON, read field by field below
 async function api(path: string): Promise<any> {
   const get = (t: string) => fetch('https://api.github.com' + path, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'diffmap', ...(t ? { authorization: 'Bearer ' + t } : {}) } });
   const t = await token();
@@ -27,7 +28,8 @@ const listCache = new Map<string, { at: number; prs: Promise<Omit<PR, 'body' | '
 export function listPRs(slug: string) {
   const hit = listCache.get(slug);
   if (hit && Date.now() - hit.at < 60_000) return hit.prs;
-  const prs = api(`/repos/${slug}/pulls?state=open&per_page=30`).then((l: any[]) => l.map(p => ({
+  const prs = api(`/repos/${slug}/pulls?state=open&per_page=30`)// biome-ignore lint/suspicious/noExplicitAny: raw GitHub JSON
+  .then((l: any[]) => l.map(p => ({
     number: p.number, title: p.title, author: p.user?.login ?? '', url: p.html_url, draft: !!p.draft, head: p.head?.ref, base: p.base?.ref,
   })));
   prs.catch(() => listCache.delete(slug));

@@ -10,7 +10,9 @@ import { scanWorktrees, resolveBase, signature, collectDiff, listSource, NOISE }
 import type { Worktree, DiffFile } from './git.ts';
 import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, isCode, isTest } from './analyze.ts';
 import type { FileInfo, Flow, Row, Block } from './analyze.ts';
-import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat } from './claude.ts';
+import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat, checkRules, rulesJob } from './claude.ts';
+import { lintChanged, rulesOf } from './checks.ts';
+import type { Finding } from './checks.ts';
 import { buildTasks } from './tasks.ts';
 import { slugOf, listPRs, prInfo, fetchPR, me } from './github.ts';
 import type { Notes } from './tasks.ts';
@@ -35,6 +37,7 @@ interface Review {
   skims: Map<string, { blocks: Block[]; unitRows: Record<string, [number, number]> }>;
   claudeReq: Parameters<typeof summarize>[1];
   unitKeys: Map<string, string>; flowKeys: Map<string, string>;
+  lint: Finding[]; rulesKey?: string; rulesFile?: string; rulesCode?: string; rulesText?: string;
 }
 const reviews = new Map<string, Review>();
 const parsed = new Map<string, { key: string; info: FileInfo }>();
@@ -71,7 +74,7 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
   for (const p of (await listSource(wt)).slice(0, 6000)) {
     if (diff.has(p) || !isCode(p) || NOISE.test(p) || isTest(p)) continue;
     const abs = join(wt, p);
-    let st;
+    let st: import('node:fs').Stats;
     try { st = statSync(abs); } catch { continue; }
     if (st.size > 400_000) continue;
     files.set(p, parseCached(abs, `${st.mtimeMs}:${st.size}`, p, () => readFileSync(abs, 'utf8')));
@@ -128,6 +131,13 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
   const slug = prN ? await slugOf(wt) : undefined;
   const pr = slug ? await prInfo(slug, +prN!).catch(() => undefined) : undefined;
   // a PR is not the working tree: session notes describe local work, so skip them
+  // checks: Biome on added lines; the repo's written rules are checked by Claude on demand
+  const lint = await lintChanged(wt, [...diff.values()].filter(d => d.rows && d.status !== 'D').map(d => ({
+    path: d.path, text: newText(d.rows!), added: new Set(d.rows!.filter(x => x.t === '+').map(x => x.n!)),
+  })));
+  const rules = rulesOf(wt);
+  const rulesCode = [...changed].map(p => diff.get(p)!.rows!.filter(x => x.t !== ' ').map(x => `${p}:${x.n ?? x.o} ${x.t} ${x.s}`).join('\n')).join('\n').slice(0, 150_000);
+  const rulesKey = rules ? sha1(rules.text + rulesCode) : undefined;
   const { notes, mtime: notesAt, error: notesError } = prN ? { notes: undefined, mtime: 0, error: undefined } : readNotes(wt);
   for (const [id, line] of Object.entries(notes?.units ?? {})) if (units[id]) (units[id] as { note?: string }).note = line;
   const tasks = buildTasks(files, [...diff.keys()].filter(p => !NOISE.test(p)), flows, byId, notes);
@@ -139,9 +149,10 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
     headline: cache.headlines[sig.split(':')[0]],
     flows: flows.map(f => ({ ...f, ai: cache.flows[flowKey(f)], risk: cache.risks?.[flowKey(f)] })),
     units, files: fileList, tasks, pr,
+    checks: { lint, rulesFile: rules?.file },
     notes: notes ? { goal: notes.goal, decisions: notes.decisions ?? [], questions: notes.questions ?? [], stale } : notesError ? { error: notesError } : undefined,
   };
-  const review = { sig, model, diff, files, skims, claudeReq, unitKeys: unitKey, flowKeys: new Map(flows.map(f => [f.id, flowKey(f)])) };
+  const review = { sig, model, diff, files, skims, claudeReq, lint, rulesKey, rulesFile: rules?.file, rulesCode, rulesText: rules?.text, unitKeys: unitKey, flowKeys: new Map(flows.map(f => [f.id, flowKey(f)])) };
   reviews.set(key, review);
   return review;
 }
@@ -155,7 +166,8 @@ function withClaude(key: string, r: Review) {
   const job = jobOf(key);
   const missing = r.claudeReq.units.filter(u => !cache.units[u.key]).length + r.claudeReq.flows.filter(f => !cache.flows[f.key]).length
     + (cache.headlines[r.claudeReq.headlineKey] ? 0 : 1);
-  return { ...m, claude: { ...job, enabled: claudeEnabled, missing } };
+  const checks = { ...(m as unknown as { checks: object }).checks, rules: r.rulesKey ? cache.rules?.[r.rulesKey] : undefined, rulesState: r.rulesKey ? rulesJob(r.rulesKey) : undefined };
+  return { ...m, checks, claude: { ...job, enabled: claudeEnabled, missing } };
 }
 
 function fileView(r: Review, wt: string, path: string) {
@@ -177,7 +189,9 @@ function fileView(r: Review, wt: string, path: string) {
   // what each line does (DB, queue, outside call…), keyed by new-file line number, for colouring
   const effects: Record<number, { kind: string; text: string }> = {};
   for (const u of r.files.get(path)?.units ?? []) for (const f of u.facts) effects[f.line] ??= { kind: f.kind, text: (f.op ? f.op + ' ' : '') + f.target };
-  return { path, lang, rows, ...sk, effects, shorts: shortenings(path, newText(rows)), status: d?.status ?? 'same', loaded: !!rows.length || !d };
+  const lint: Record<number, { rule: string; message: string; severity: string; source: string }[]> = {};
+  for (const f of [...r.lint, ...(r.rulesKey ? (cache.rules?.[r.rulesKey] ?? []).map(h => ({ ...h, severity: 'warning', source: 'rules' })) : [])]) if (f.path === path) (lint[f.line] ??= []).push(f);
+  return { path, lang, rows, ...sk, effects, lint, shorts: shortenings(path, newText(rows)), status: d?.status ?? 'same', loaded: !!rows.length || !d };
 }
 
 // ---- http ----
@@ -263,6 +277,11 @@ ${String(context.code ?? '').slice(0, 12000)}
 Question: ${message}`;
       }
       return send(res, 200, await chat(wt, msg, session));
+    }
+    if (url.pathname === '/api/rules-check' && req.method === 'POST') {
+      if (!r.rulesKey) return send(res, 400, { error: 'This repo has no CLAUDE.md or AGENTS.md' });
+      checkRules(r.rulesKey, r.rulesFile!, r.rulesText!, r.rulesCode!);
+      return send(res, 200, rulesJob(r.rulesKey));
     }
     if (url.pathname === '/api/summarize' && req.method === 'POST') { summarize(key, r.claudeReq); return send(res, 200, jobOf(key)); }
     send(res, 404, { error: 'not found' });

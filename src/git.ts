@@ -28,7 +28,7 @@ const SKIP_DIRS = new Set(['node_modules', 'AppData', 'Application Data', 'anaco
 export async function scanWorktrees(roots: string[]): Promise<Worktree[]> {
   const repos = new Set<string>();
   const visit = (dir: string, depth: number) => {
-    let ents;
+    let ents: import('node:fs').Dirent[];
     try { ents = readdirSync(dir, { withFileTypes: true }); } catch { return; }
     if (ents.some(e => e.name === '.git')) { repos.add(resolve(dir)); return; }
     if (depth === 0) return;
