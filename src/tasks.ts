@@ -38,7 +38,7 @@ const titleOf = (key: string) => key === '' ? 'App setup & shared code' : key ==
 export function buildTasks(files: Map<string, FileInfo>, changedPaths: string[], flows: Flow[], byId: Map<string, Unit>, notes?: Notes): Task[] {
   const changedUnits = (p: string) => (files.get(p)?.units ?? []).filter(u => u.change && u.kind !== 'imports');
   const groups = new Map<string, { task: Omit<Task, 'read' | 'flows' | 'files'>; files: Set<string>; units: Set<string> }>();
-  const fileOwner = new Map<string, string>();
+  const fileOwner = new Map<string, string>(), fileTasks = new Map<string, string[]>();
 
   if (notes?.tasks?.length) {
     const claimedUnit = new Map<string, string>();
@@ -49,10 +49,16 @@ export function buildTasks(files: Map<string, FileInfo>, changedPaths: string[],
     });
     notes.tasks.forEach((t, i) => {
       const g = groups.get(t.id || `task-${i + 1}`)!;
-      for (const f of t.files ?? []) if (changedPaths.includes(f)) { g.files.add(f); fileOwner.set(f, g.task.id); }
+      for (const f of t.files ?? []) if (changedPaths.includes(f)) { g.files.add(f); if (!fileOwner.has(f)) fileOwner.set(f, g.task.id); (fileTasks.get(f) ?? fileTasks.set(f, []).get(f)!).push(g.task.id); }
       for (const [u, id] of claimedUnit) if (id === g.task.id) { g.units.add(u); g.files.add(byId.get(u)!.file); }
     });
-    for (const f of fileOwner.keys()) for (const u of changedUnits(f)) if (!claimedUnit.has(u.id)) groups.get(fileOwner.get(f)!)!.units.add(u.id);
+    // a file two tasks both list: each function goes to the task whose words match its name (cancelGig → "Customer cancels a gig"), else the first task
+    const stems = (x: string) => new Set(x.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/).filter(w => w.length > 2).map(w => w.slice(0, 4)));
+    const fit = (u: Unit, id: string) => { const g = groups.get(id)!, t = stems(`${g.task.title} ${g.task.summary ?? ''}`); return [...stems(u.name.split('.').pop()!)].filter(w => t.has(w)).length; };
+    for (const f of fileOwner.keys()) for (const u of changedUnits(f)) if (!claimedUnit.has(u.id)) {
+      const ids = fileTasks.get(f)!, best = ids.reduce((a, b) => (fit(u, b) > fit(u, a) ? b : a));
+      groups.get(best)!.units.add(u.id);
+    }
     const left = changedPaths.filter(p => !fileOwner.has(p) && !changedUnits(p).some(u => claimedUnit.has(u.id)));
     if (left.length) {
       groups.set('not-in-notes', { task: { id: 'not-in-notes', title: 'Not covered by the notes', why: 'The session that wrote the notes did not mention these files.', source: 'notes' }, files: new Set(left), units: new Set(left.flatMap(p => changedUnits(p).map(u => u.id))) });

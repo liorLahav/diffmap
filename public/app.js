@@ -31,7 +31,9 @@ const api = async (path, params = {}, opts) => {
 const P = () => ({ wt: S.wt, base: S.base });
 
 const monacoReady = new Promise(res => {
-  require.config({ paths: { vs: '/vs' } });
+  // workers need absolute URLs (a relative one fails to parse inside the worker)
+  self.MonacoEnvironment = { getWorkerUrl: () => 'data:text/javascript;charset=utf-8,' + encodeURIComponent(`self.MonacoEnvironment={baseUrl:'${location.origin}/'};importScripts('${location.origin}/vs/base/worker/workerMain.js');`) };
+  require.config({ paths: { vs: location.origin + '/vs' } });
   require(['vs/editor/editor.main'], () => { monaco.editor.setTheme('vs-dark'); res(monaco); });
 });
 
@@ -65,7 +67,9 @@ async function loadReview(quiet) {
   S.base = S.pr?.wt === S.wt ? 'pr:' + S.pr.n : store.get('base:' + S.wt, '');
   renderTop();
   try {
+    const asked = S.wt + '|' + S.base;
     const r = await api('/api/review', P(), quiet ? { quiet } : undefined);
+    if (asked !== S.wt + '|' + S.base) return; // you picked another branch meanwhile: this answer is stale
     if (S.review?.sig !== r.sig) { S.files.clear(); if (S.sig) S.lastSigChange = Date.now(); }
     S.review = r; S.sig = r.sig; S.cv = r.claude.version;
     if (S.reviewPrompt === undefined) { S.reviewPrompt = ''; api('/api/review-prompt', P()).then(j => { S.reviewPrompt = j.prompt; }).catch(() => {}); }
@@ -143,7 +147,7 @@ function triageLine(w) {
     cur || t.lint != null || t.risks != null ? (n ? `<b class="bad">${n} to do</b>` : '<span class="good">nothing to do</span>') : '<span>not opened</span>',
     t.code && !t.tests ? '<b class="bad">no tests</b>' : '',
     t.notes ? '' : 'no notes',
-    shares.length ? `<span class="warnc" title="These changes edit the same files: merge one, then check the other">shares files with ${shares.map(([b, k]) => `${esc(b.split('/').pop())} (${k})`).join(', ')}</span>` : '',
+    shares.length ? `<span class="warnc" title="These changes edit the same files: merge one, then check the other">shares files with ${shares.slice(0, 3).map(([b, k]) => `${esc(b.split('/').pop())} (${k})`).join(', ')}${shares.length > 3 ? ` +${shares.length - 3}` : ''}</span>` : '',
   ].filter(Boolean);
   return `${t.subject ? `<div class="tsub">${esc(t.subject)}</div>` : ''}<div class="tri">${bits.join(' · ')}</div>`;
 }
@@ -161,7 +165,7 @@ function renderSide() {
       <span class="br">${esc(w.branch)}</span>${triageLine(w)}<div class="p">${esc(w.path)}</div></div>`;
   for (const w of S.wts) if (!S.prs[w.repo]) {
     S.prs[w.repo] = { loading: true };
-    api('/api/prs', { wt: w.path }).then(r => { S.prs[w.repo] = r; if (r.me && !S.meLogin) { S.meLogin = r.me; store.set('me', r.me); } if (r.prs?.length || r.error) renderSide(); }).catch(() => { S.prs[w.repo] = { prs: [] }; });
+    api('/api/prs', { wt: w.path }).then(r => { S.prs[w.repo] = r; if (r.me && !S.meLogin) { S.meLogin = r.me; store.set('me', r.me); } if (r.prs?.length || r.error || S.side === 'gh') renderSide(); }).catch(() => { S.prs[w.repo] = { prs: [] }; });
   }
   const byRepo = list => { const by = {}; list.forEach(w => (by[w.repo] ??= []).push(w)); return Object.entries(by); };
   const group = list => byRepo(list).map(([repo, ws]) => `<div class="repo">${esc(repo)}</div>${ws.map(item).join('')}`).join('');
@@ -175,10 +179,10 @@ function renderSide() {
     .map(([repo, ws]) => `<div class="repo">${esc(repo)}</div>${prItems(repo, ws[0].path)}`).join('');
   const local = S.side !== 'gh';
   $('#wts').innerHTML = `<div class="sidetabs"><a data-side="local" class="${local ? 'on' : ''}">Local <span class="muted">${active.length}</span></a><a data-side="gh" class="${local ? '' : 'on'}">GitHub <span class="muted">${gh.match(/data-pr="/g)?.length || ''}</span></a></div>`
-    + (local ? (group(active) || '<div class="prmore muted">No local changes</div>') + (clean.length ? `<details class="clean"><summary>No changes (${clean.length})</summary>${group(clean)}</details>` : '')
+    + (local ? (group(active) || '<div class="prmore muted">No local changes</div>') + (clean.length ? `<details class="clean"${S.cleanOpen ? ' open' : ''}><summary>No changes (${clean.length})</summary>${group(clean)}</details>` : '')
     : (err ? `<div class="prerr" title="${esc(err)}">Some pull requests did not load (hover for why)</div>` : '')
       + (anyPR ? `<div class="prfilter"><span>Pull requests</span><button class="ghost ${S.minePRs ? 'on' : ''}" data-prmine="1" title="PRs opened by ${esc(S.meLogin || '?')}">Mine</button><button class="ghost ${S.minePRs ? '' : 'on'}" data-prmine="0">All</button>
-    ${S.minePRs ? `<input id="meLogin" value="${esc(S.meLogin)}" placeholder="your GitHub login" title="Your GitHub login. Change it if it is wrong.">` : ''}</div>` + gh : '<div class="prmore muted">No open pull requests</div>'));
+    ${S.minePRs ? `<input id="meLogin" value="${esc(S.meLogin)}" placeholder="your GitHub login" title="Your GitHub login. Change it if it is wrong.">` : ''}</div>` + gh : `<div class="prmore muted">${Object.values(S.prs).some(p => p.loading) ? 'Loading pull requests…' : 'No open pull requests'}</div>`));
   $('#roots').innerHTML = S.roots.map(r => `<div><span>${esc(r)}</span><a data-rmroot="${esc(r)}" title="remove">✕</a></div>`).join('');
 }
 
@@ -213,8 +217,9 @@ async function route(keepScroll) {
   if (!S.review) return;
   const view = $('#view');
   const raw = location.hash || '#/';
-  const h = decodeURIComponent(raw.split('?')[0]);
+  let h; try { h = decodeURIComponent(raw.split('?')[0]); } catch { return go('#/'); }
   const scroll = keepScroll && raw === lastRoute ? view.scrollTop : 0;
+  const ae = document.activeElement, focus = ae && ae !== document.body ? { id: ae.id, a: ae.selectionStart, b: ae.selectionEnd } : null;
   lastRoute = raw;
   renderTop();
   view.classList.remove('flowv');
@@ -222,6 +227,8 @@ async function route(keepScroll) {
   else if (h.startsWith('#/todo')) renderTodo();
   else await renderFlowPage(h.startsWith('#/step/') ? h.slice(7) : '');
   view.scrollTop = scroll;
+  // a live refresh must not take your cursor out of a text box
+  if (focus?.id && document.activeElement === document.body) { const el = document.getElementById(focus.id); if (el) { el.focus(); try { el.setSelectionRange(focus.a, focus.b); } catch {} } }
   fillSnips();
 }
 window.addEventListener('hashchange', () => route(false));
@@ -308,7 +315,8 @@ function diagramSrc(r) {
     // ponytail: drawn from the call graph: changed functions and what starts them, capped at 30 boxes
     const ids = new Map(), node = (k, text, cls, unit) => { if (!ids.has(k)) { const n = 'n' + ids.size; ids.set(k, n); lines.push(`${n}${text}:::${cls}`); if (unit) clicks[n] = unit; } return ids.get(k); };
     const edge = (a, b, label) => { if (a !== b && !lines.includes(`${a} --> ${b}`)) { lines.push(`${a} -->${label ? `|"${ML(label)}"|` : ''} ${b}`); links.push(''); } };
-    for (const p of paths().filter(p => !p.affected && !p.loose)) {
+    const main = paths().filter(p => !p.affected), tight = main.filter(p => !p.loose);
+    for (const p of tight.length ? tight : main) {
       if (ids.size > 30) break;
       let start = null;
       if (p.kind === 'route' || p.kind === 'async') start = node('E' + p.title, `(["${ML(p.title)}"])`, 'start');
@@ -338,7 +346,7 @@ async function drawDiagram(el, r) {
   try {
     const { svg } = await mermaid.render('mm' + (++mmId), g.src); el.innerHTML = svg;
     // fit the pane, but never shrink the words below ~80%: a wide picture scrolls sideways instead
-    const vb = el.querySelector('svg')?.viewBox?.baseVal; if (vb?.width) el.querySelector('svg').style.minWidth = Math.round(vb.width * 0.8) + 'px';
+    const vb = el.querySelector('svg')?.viewBox?.baseVal; if (vb?.width) el.querySelector('svg').style.minWidth = Math.round(Math.min(vb.width * 0.8, Math.max(el.clientWidth, vb.width * 0.45))) + 'px';
   }
   catch (e) { el.innerHTML = `<pre class="err">${esc(e.message)}</pre>`; return; }
   el.querySelectorAll('g.node').forEach(n => {
@@ -402,7 +410,9 @@ function paths() {
   }
   for (const p of list) p.task = r.tasks?.[taskOf(p.f)];
   // loose functions (nothing calls them, they call nothing here: data, constants, leftovers) are not steps to follow; they stay under "other changed files"
-  const out = list.some(p => !p.loose && !p.affected) ? list.filter(p => !p.loose) : list;
+  // ...but a loose path that holds a changed function or method (a new query nobody calls yet) is real work: keep it
+  const real = p => p.steps.some(s => ['function', 'method'].includes(U(s.id)?.kind) && U(s.id)?.change);
+  const out = list.some(p => !p.loose && !p.affected) ? list.filter(p => !p.loose || real(p)) : list;
   S.paths = out.filter(p => p.steps.some(s => !s.ref)); S.pathsOf = S.review;
   return S.paths;
 }
@@ -423,7 +433,7 @@ function about(r) {
 // no notes from the agent: the agent knows why it did things, so ask it first (/diffmap-notes); else Claude reads the code and writes them
 function notesCard(r) {
   const h = r.notesHelp;
-  if (!h) return '';
+  if (!h || !r.stats.files) return ''; // nothing changed: nothing to write notes about
   const failed = h.job.state === 'error' ? ` <span class="bad" title="${esc(h.job.error)}">failed (hover)</span>` : '';
   if (h.job.state === 'running') return '<div class="notescard"><b>The agent left no notes.</b> <span class="muted">Claude is writing them… this page reloads when they land.</span></div>';
   // the agent's own chat is found: one click runs /diffmap-notes in a copy of it (the original chat is not touched)
@@ -500,7 +510,7 @@ async function renderStep(cur, flat) {
   const nav = `<div class="stepnav"><button class="ghost" ${k ? `data-step="${flat[k - 1].pi}.${flat[k - 1].si}"` : 'disabled'}>Back</button><span class="muted">${k + 1} of ${flat.length}</span>${k < flat.length - 1 ? `<button data-step="${flat[k + 1].pi}.${flat[k + 1].si}">Next step</button>` : '<a class="btn" href="#/todo">Go to To do</a>'}</div>`;
   // a task's risks (from the agent's notes) show on the first step of that task
   const taskRisks = cur.si === 0 && p.task && ps.findIndex(x => x.task === p.task) === cur.pi ? p.task.risks ?? [] : [];
-  const risks = cur.si === 0 && p.f ? [...taskRisks, p.f.risk, ...staticRisks(p.f.facts)].filter(Boolean) : [];
+  const risks = cur.si === 0 && p.f ? [...new Set([...taskRisks, p.f.risk, ...staticRisks(p.f.facts)].filter(Boolean))] : [];
   $('#stepv').innerHTML = `
     <div class="stephead"><h2>${esc(u.name)}</h2><span class="st st-${u.change ?? 'unchanged'}">${u.change ?? 'unchanged'}</span><a class="loc" data-file="${esc(u.file)}" data-line="${u.start}">${esc(u.file)}:${u.start}</a></div>
     <div class="usum">${sayMark(u)}${esc(say(u))}</div>
@@ -510,8 +520,10 @@ async function renderStep(cur, flat) {
     ${risks.length ? `<div class="risks"><b>What can break it</b><ul>${risks.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
     ${cur.si === 0 && p.f?.ai ? `<details class="more pathmore"><summary>What this whole path does</summary><div class="pathsum">${esc(p.f.ai)}</div></details>` : ''}${nav}`;
   const fd = await fileData(u.file).catch(() => null), range = fd?.unitRows[u.id];
+  if (S.stepId !== cur.id) return; // another step was picked while this one loaded
   markDiagram();
-  $('#stepcode').innerHTML = range ? await codeHtml(fd.rows.slice(range[0], range[1] + 1), fd.lang, fd.effects, fd.shorts, fd.path) : '<div class="muted">Code not available.</div>';
+  const html = range ? await codeHtml(fd.rows.slice(range[0], range[1] + 1), fd.lang, fd.effects, fd.shorts, fd.path) : '<div class="muted">Code not available.</div>';
+  if (S.stepId === cur.id && $('#stepcode')) $('#stepcode').innerHTML = html;
 }
 document.addEventListener('keydown', e => {
   if (!$('#stepv') || e.target.closest('input,textarea') || !['ArrowRight', 'ArrowLeft'].includes(e.key)) return;
@@ -561,7 +573,9 @@ async function codeHtml(rows, lang, effects, shorts, path, snipLint) {
   rows = shorten(rows, shorts);
   let lines;
   try {
-    const m = await monacoReady;
+    // Monaco is 3.7 MB: until it is loaded, show plain text (the next render colours it)
+    const m = await Promise.race([monacoReady, new Promise(r => setTimeout(r, 300))]);
+    if (!m) throw 0;
     lines = (await m.editor.colorize(rows.map(r => r.s).join('\n'), lang, { tabSize: 2 })).split(/<br\s*\/?>/);
   } catch { lines = rows.map(r => esc(r.s)); }
   // all-new code: green everywhere is noise, so only the gutter stays green and colour is left for meaning
@@ -580,20 +594,22 @@ const foldHtml = (key, sig, what, n, changed) => `<div class="fold ${changed ? '
 
 // ---------- files ----------
 async function renderFiles(path) {
+  const mine = S.fileSeq = (S.fileSeq ?? 0) + 1; // a newer render (another file, another branch) wins
   const r = S.review;
   const files = r.files;
-  if (!path && files.length) path = files[0].path;
   const q = S.filter.toLowerCase();
   const groups = byLayer(files.map(f => f.path), p => p).map(([l, ps]) => [LAYER[l][0], ps]);
+  if (!path) path = groups.flatMap(g => g[1]).find(p => !p.startsWith('.diffmap/')) ?? files[0]?.path;
   const list = groups.map(([title, ps]) => {
     const fs = ps.map(p => files.find(f => f.path === p)).filter(f => f?.path.toLowerCase().includes(q));
     return fs.length ? `<div class="g">${esc(title)} (${fs.length})</div>` + fs.map(f => `<div class="fi ${f.path === path ? 'on' : ''}" data-file="${esc(f.path)}" title="${esc(f.path)}">
       <span class="s-${f.status}">${f.status}</span><span class="nm">${esc(f.path)}</span><span class="muted">+${f.add} −${f.del}</span></div>`).join('') : '';
   }).join('');
+  const keepPane = $('.fpane')?.scrollTop, keepList = $('.flist')?.scrollTop;
   const meta = files.find(f => f.path === path);
   const inFlow = path && flatSteps().find(x => U(x.id)?.file === path);
   $('#view').innerHTML = `<div class="files">
-    <div class="flist"><input id="ffilter" placeholder="Filter files" value="${esc(S.filter)}">${list || '<div class="empty">No changed files.</div>'}</div>
+    <div class="flist"><input id="ffilter" placeholder="Filter files" value="${esc(S.filter)}">${list || `<div class="empty">${files.length ? 'No file matches.' : 'No changed files.'}</div>`}</div>
     <div class="fpane">${path ? `
       <div class="fhead"><span class="path">${esc(path)}</span>${meta ? `<span class="s-${meta.status}">${meta.status}</span><span class="muted">+${meta.add} −${meta.del}</span>` : '<span class="st st-unchanged">unchanged</span>'}
         <span class="spacer"></span>
@@ -603,6 +619,7 @@ async function renderFiles(path) {
   if (!path) return;
   const fd = await fileData(path).catch(e => ({ error: e.message }));
   const body = $('#fbody');
+  if (mine !== S.fileSeq || !body) return;
   if (fd.error || !fd.loaded) { body.innerHTML = `<div class="empty">${esc(fd.error ?? (meta?.binary ? 'Binary file.' : 'Generated / lock file: not loaded.'))}</div>`; return; }
   if (S.fileMode === 'diff') return showMonaco(body, fd);
   // a jump to a line (Ctrl+click, Ctrl+P) opens the block that holds it, even in an unchanged file
@@ -613,10 +630,15 @@ async function renderFiles(path) {
     const key = `blk:${path}:${b.unit ?? i}`;
     const rows = fd.rows.slice(b.from, b.to + 1);
     const open = (at >= b.from && at <= b.to) || (b.code ? !S.open.has('closed:' + key) : S.open.has(key));
-    if (open) return `${b.code ? '' : `<div class="collapse" data-open="${esc(key)}">▾ fold</div>`}${await codeHtml(rows, fd.lang, fd.effects, fd.shorts, fd.path)}`;
+    if (open) return `<div class="collapse" data-open="${esc(b.code ? 'closed:' + key : key)}">▾ fold</div>${await codeHtml(rows, fd.lang, fd.effects, fd.shorts, fd.path)}`;
     return foldHtml(b.code ? 'closed:' + key : key, u ? (u.sig || u.name) : b.label, u ? say(u) : '', rows.length, b.changed);
   }));
+  if (mine !== S.fileSeq) return;
   body.innerHTML = `<div class="box">${parts.join('')}</div>`;
+  // same file again (a fold, a live refresh): stay where you were
+  if (S.lastFile === path && keepPane) $('.fpane').scrollTop = keepPane;
+  if (keepList) $('.flist').scrollTop = keepList;
+  S.lastFile = path;
   const el = line && [...body.querySelectorAll('.ln')].find(el => el.children[1].textContent === String(line));
   if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('jumped'); }
 }
@@ -629,6 +651,8 @@ async function showMonaco(body, fd) {
   diffEditor = m.editor.createDiffEditor($('#monaco'), { readOnly: true, automaticLayout: true, theme: 'vs-dark', renderSideBySide: true, hideUnchangedRegions: { enabled: true }, minimap: { enabled: false } });
   const txt = keep => fd.rows.filter(r => r.t === ' ' || r.t === keep).map(r => r.s).join('\n');
   diffEditor.setModel({ original: m.editor.createModel(txt('-'), fd.lang), modified: m.editor.createModel(txt('+'), fd.lang) });
+  const line = +new URLSearchParams(location.hash.split('?')[1] ?? '').get('line');
+  if (line) { const ed = diffEditor.getModifiedEditor(); ed.revealLineInCenter(line); ed.setSelection(new m.Range(line, 1, line, 1e4)); }
 }
 
 // static checks: what the change made (added lines / changed files). Each finding is shown in its code, with why it matters,
@@ -717,7 +741,7 @@ function renderTodo() {
       const f0 = fs[0], why = WHY[rule] ?? TOOLWHY[f0.tool] ?? '';
       return `<div class="chk"><div class="chkh"><span class="linttag ${f0.tool}">${TOOLMK[f0.tool] ?? '⚠'} ${esc(rule)}</span> <b>${fs.length}×</b>
         ${BIG.has(rule) ? '<span class="bigtag" title="The fix may change many lines. It can be out of scope for this change.">big change</span>' : ''}
-        <span class="spacer"></span><button class="ghost fixbtn" data-ignorerule="${FIXES.push(f0) - 1}" title="Hide every ${esc(rule)} finding in this repo">Ignore all</button></div>
+        <span class="spacer"></span><button class="ghost fixbtn" data-ignorerule="${FIXES.push(f0) - 1}" title="Hide every ${esc(rule)} finding on this branch">Ignore all</button></div>
         ${why ? `<div class="why">${md(why)}</div>` : ''}
         ${fs.slice(0, 3).map(snip).join('')}
         ${fs.length > 3 ? `<details class="more"><summary>${fs.length - 3} more</summary>${fs.slice(3, 40).map(snip).join('')}${fs.length > 40 ? `<div class="muted">+${fs.length - 40} more. Open the files to see them.</div>` : ''}</details>` : ''}</div>`;
@@ -744,7 +768,7 @@ function renderTodo() {
     <h1>To do${todoCount(r) ? ` <span class="cnt">${todoCount(r)}</span>` : ''}</h1>
     <p class="muted">Problems in the lines this change added. Old code is not checked. Fix each one, or Ignore it if you won't touch it now.${c.canFix ? '' : ' Fix only works on a local folder, not on a PR or a commit range.'}</p>
     ${last}${testsPart}
-    <section><h2>Claude checks${rules.length ? ` <span class="cnt">${rules.length}</span>` : ''}</h2>
+    <section><h2>Claude checks${rules.filter(f => !minor(f)).length ? ` <span class="cnt">${rules.filter(f => !minor(f)).length}</span>` : ''}</h2>
       <p class="muted">What linters miss: who may do an action, ids taken from the request, quiet fallbacks to the first user, checks that disagree with their message, missing state checks, weakened tests${c.rulesFile ? `, and the rules in ${esc(c.rulesFile)} (the project's rules win)` : ''}${S.reviewPrompt ? ', and how you review (◉)' : ''}.</p>${promptBox()}${rulesPart}</section>
     <section><h2>Static checks${stat.length ? ` <span class="cnt">${stat.length}</span>` : ''}</h2>
       ${stat.length ? group(stat) : c.state === 'running' ? '<div class="muted">Running…</div>' : '<div class="ok">✓ No problems found.</div>'}
@@ -976,7 +1000,7 @@ document.addEventListener('click', async e => {
   if (t.dataset.side) { S.side = t.dataset.side; store.set('side', S.side); return renderSide(); }
   if (t.dataset.prmine) { S.minePRs = t.dataset.prmine === '1'; store.set('minePRs', S.minePRs); return renderSide(); }
   if (t.dataset.pr) return openPR(t.dataset.prwt, +t.dataset.pr, t);
-  if (t.dataset.wt) { S.pr = null; store.set('pr', null); S.wt = t.dataset.wt; store.set('wt', S.wt); S.review = null; S.sig = null; S.lastSigChange = 0; renderSide(); go('#/'); return loadReview(); }
+  if (t.dataset.wt) { S.pr = null; store.set('pr', null); S.wt = t.dataset.wt; store.set('wt', S.wt); S.review = null; S.sig = null; S.lastSigChange = 0; $('#view').innerHTML = '<div class="empty">Loading…</div>'; S.filter = ''; gotoHits = []; if ($('#gotoin')) $('#gotoin').value = ''; renderSide(); go('#/'); return loadReview(); }
   if (t.hasAttribute('data-ask-repo')) return openChat(null);
   if (t.hasAttribute('data-ask')) return openChat(await codeContext(t.closest('.code')), t.getBoundingClientRect());
   if (t.hasAttribute('data-chatnew')) return openChat(S.chat?.context, $('#chat').classList.contains('dock') ? undefined : S.chatAnchor);
@@ -1044,11 +1068,11 @@ async function savePrompt() {
   await runRulesCheck();
 }
 // a re-render (live updates) must not close the box or drop what you typed
-document.addEventListener('toggle', e => { if (e.target.classList?.contains('myprompt')) S.promptOpen = e.target.open; }, true);
+document.addEventListener('toggle', e => { if (e.target.classList?.contains('myprompt')) S.promptOpen = e.target.open; if (e.target.classList?.contains('clean')) S.cleanOpen = e.target.open; }, true);
 document.addEventListener('input', e => { if (e.target.id === 'reviewPrompt') S.promptDraft = e.target.value; });
 
 // ---------- Ctrl+P: go to any function, file or DB table in the repo (read-only, like an IDE). Ctrl+click works in what it opens ----------
-let gotoHits = [], gotoSel = 0, gotoT;
+let gotoHits = [], gotoSel = 0, gotoT, gotoQ = '';
 function openGoto() {
   if (!S.review) return;
   let box = $('#goto');
@@ -1065,9 +1089,9 @@ const closeGoto = () => $('#goto')?.classList.remove('on');
 async function gotoSearch(q) {
   const j = await api('/api/goto', { ...P(), q }, { quiet: true }).catch(() => ({ hits: [] }));
   if ($('#gotoin').value !== q) return; // typed on: an older answer
-  gotoHits = j.hits; gotoSel = 0; gotoDraw();
+  gotoHits = j.hits; gotoQ = q; gotoSel = 0; gotoDraw();
 }
-const GOTOMK = { db: '⛁', fn: 'ƒ', file: '▤' };
+const GOTOMK = { db: '⛁', fn: 'ƒ', type: 'T', other: '•', file: '▤' };
 function gotoDraw() {
   $('#gotolist').innerHTML = gotoHits.map((h, i) => `<div class="gotoh ${i === gotoSel ? 'on' : ''}" data-goto="${i}"><span class="gk ${h.type}">${GOTOMK[h.type]}</span>
     <b>${esc(h.name)}</b>${h.fn ? ` <span class="muted">in ${esc(h.fn)}</span>` : ''}<span class="spacer"></span>${h.changed ? '<span class="chg">in this change</span>' : ''}<span class="muted gp">${esc(h.file)}${h.line ? ':' + h.line : ''}</span></div>`).join('')
@@ -1080,7 +1104,7 @@ document.addEventListener('keydown', e => {
   if (!$('#goto.on')) return;
   if (e.key === 'Escape') closeGoto();
   else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); gotoSel = Math.max(0, Math.min(gotoHits.length - 1, gotoSel + (e.key === 'ArrowDown' ? 1 : -1))); gotoDraw(); }
-  else if (e.key === 'Enter') { e.preventDefault(); gotoOpen(gotoSel); }
+  else if (e.key === 'Enter') { e.preventDefault(); clearTimeout(gotoT); (gotoQ === $('#gotoin').value ? Promise.resolve() : gotoSearch($('#gotoin').value)).then(() => gotoOpen(gotoSel)); }
 });
 document.addEventListener('click', e => { const g = e.target.closest('[data-goto]'); if (g) gotoOpen(+g.dataset.goto); });
 document.addEventListener('click', e => { if (e.target.closest('[data-goto-open]')) openGoto(); });

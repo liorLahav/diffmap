@@ -352,9 +352,9 @@ createServer(async (req, res) => {
       const s = (q.get('q') ?? '').toLowerCase().trim();
       if (!s) return send(res, 200, { hits: [] });
       const score = (n: string) => { const l = n.toLowerCase(), i = l.indexOf(s); return i < 0 ? -1 : (l === s ? 0 : i === 0 || l[i - 1] === '.' ? 1 : 2); };
-      const units = [...r.files.values()].flatMap(f => f.units).filter(u => u.kind !== 'imports' && u.kind !== 'other');
+      const units = [...r.files.values()].flatMap(f => f.units).filter(u => u.kind !== 'imports');
       const fns = units.map(u => ({ u, sc: score(u.name) })).filter(x => x.sc >= 0).sort((a, b) => a.sc - b.sc || a.u.name.length - b.u.name.length).slice(0, 25)
-        .map(({ u }) => ({ type: 'fn', name: u.name, file: u.file, line: u.start, changed: r.diff.has(u.file) }));
+        .map(({ u }) => ({ type: u.kind === 'class' || u.kind === 'type' ? 'type' : u.kind === 'other' ? 'other' : 'fn', name: u.name, file: u.file, line: u.start, changed: r.diff.has(u.file) }));
       const files = [...r.files.keys()].filter(p => p.toLowerCase().includes(s)).slice(0, 10).map(p => ({ type: 'file', name: p, file: p, line: 0, changed: r.diff.has(p) }));
       const db = units.flatMap(u => u.facts.filter(f => (f.kind === 'db' || f.kind === 'migration') && f.target.toLowerCase().includes(s))
         .map(f => ({ type: 'db', name: `${f.op ? f.op + ' ' : ''}${f.target}`, fn: u.name, file: u.file, line: f.line, changed: r.diff.has(u.file) }))).slice(0, 40);
@@ -369,7 +369,9 @@ createServer(async (req, res) => {
       const find = (n: string) => units.filter(u => u.name === n || u.name.endsWith('.' + n));
       // an injected field (this.usersService) has no unit of its own: its class does (UsersService)
       const all = find(name).length ? find(name) : find(name[0].toUpperCase() + name.slice(1));
-      const rank = (u: Unit) => (cls && u.name === `${cls}.${name}` ? 0 : u.file === from ? 1 : spec && u.file.replace(/\.[jt]sx?$/, '').endsWith(spec) ? 2 : 3);
+      // x.list() with x a field like "repo": a class whose name holds "repo" (InMemoryGigRepository) beats a same-named method in this file
+      const owner = (u: Unit) => u.name.includes('.') ? u.name.split('.')[0].toLowerCase() : '';
+      const rank = (u: Unit) => (cls && u.name === `${cls}.${name}` ? 0 : cls && owner(u).includes(of.toLowerCase()) ? 1 : spec && u.file.replace(/\.[jt]sx?$/, '').endsWith(spec) ? 2 : u.file === from && !cls ? 2 : 3);
       const u = all.sort((a, b) => rank(a) - rank(b))[0];
       return send(res, 200, u ? { id: u.id, file: u.file, line: u.start } : { error: `No definition of ${name} found in this repo.` });
     }
