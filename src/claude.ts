@@ -9,7 +9,22 @@ import { createHash } from 'node:crypto';
 const CACHE_FILE = fileURLToPath(new URL('../.cache/summaries-ste.json', import.meta.url));
 export interface Diagram { kind: string; summary: string; before: string; nodes: { id: string; label: string; type: string; code: string; unit: string; state: string }[]; edges: { from: string; to: string; label: string; state: string }[] }
 interface Cache { diagrams?: Record<string, Diagram>; units: Record<string, string>; flows: Record<string, string>; risks: Record<string, string>; headlines: Record<string, string>; lines?: Record<string, string>; rules?: Record<string, RuleHit[]> }
-export interface RuleHit { path: string; line: number; rule: string; message: string }
+export interface RuleHit { path: string; line: number; rule: string; message: string; severity?: 'high' | 'medium' | 'low'; old?: boolean }
+const SEV = ['high', 'medium', 'low'];
+export const CHECK_V = '6'; // the check prompt's version: part of the cache key
+/** one finding per line (the worst one), most severe first */
+export function mergeHits(hits: RuleHit[]): RuleHit[] {
+  const at = new Map<string, RuleHit>();
+  for (const h of hits) {
+    const k = h.path + ':' + h.line, o = at.get(k);
+    if (!o) { at.set(k, { ...h }); continue; }
+    const worse = SEV.indexOf(h.severity ?? 'medium') < SEV.indexOf(o.severity ?? 'medium') ? h : o;
+    // ponytail: the worst finding's wording only (two reads name one rule in two ways); "already there" only when every read says so
+    const { old: _, ...rest } = worse;
+    at.set(k, { ...rest, ...(h.old && o.old ? { old: true } : {}) });
+  }
+  return [...at.values()].sort((a, b) => SEV.indexOf(a.severity ?? 'medium') - SEV.indexOf(b.severity ?? 'medium'));
+}
 export const cache: Cache = (() => {
   try { return JSON.parse(readFileSync(CACHE_FILE, 'utf8')); } catch { return { units: {}, flows: {}, risks: {}, headlines: {} }; }
 })();
@@ -214,15 +229,27 @@ Also check these common risks (report them with "from": "risk"):
 ${RISKS}
 
 Below is a code change. Lines start with "+" (added), "-" (removed) or " " (context); each line has "path:line" before it.
-List every place where the change breaks one of the rules above or has one of the risks. Point at the ADDED line (for a removed test: the first removed line).
-Only rules that apply to code (skip workflow rules like "commit often"). Do not report style a linter would catch unless a rule names it. Do not invent rules. Report only what you can see in the change, not guesses about code you cannot see.
+Work through it function by function. For each added or changed function ask: who may call it, and is that checked? Which states or values does it accept, and should it accept all of them? What happens when it fails? Does it do what its name, its error messages and the agent's description say? Do its siblings (the other entry points that do the same kind of thing) get the same checks?
+Then for each added or changed test: does it assert behaviour that you found to be a bug? Was a test removed?
+Report every place where the change breaks one of the rules or is wrong in one of these ways. Point at the ADDED line (for a removed test: the first removed line).
+One finding per problem: when several rules or risks point at the same problem, report it once and name them together.
+Only rules that apply to code (skip workflow rules like "commit often"). Do not report style a linter would catch unless a rule names it. Do not invent rules. Report only what you can see in the change, not guesses about code you cannot see. Never report a name, member or type as missing or wrong: the type checker already checks those, and you do not see every file.
+severity: "high" = security, money, data loss or wrong data saved; "medium" = wrong behaviour, a crash, a broken build or test; "low" = breaks a written rule or style with no effect on behaviour.
+new: false when this change only repeats a problem the code already had (the same pattern is in the removed or unchanged lines, or the agent's notes say the whole code base works this way), or when it makes an old problem smaller. true when this change brings the problem in, and also when the agent says it fixed or removed the problem but it is still there.
 ${STE}
-Return ONLY JSON: [{"path": "...", "line": 12, "rule": "the rule or risk, quoted short", "from": "project" or "yours" or "risk", "message": "what goes wrong, one sentence"}]. Return [] if nothing is wrong.
+Return ONLY JSON: [{"path": "...", "line": 12, "severity": "high" or "medium" or "low", "new": true or false, "rule": "the rule or risk, quoted short", "from": "project" or "yours" or "risk", "message": "what goes wrong, one sentence"}]. Return [] if nothing is wrong.
 
 ${code}`;
-  ask(prompt).then(text => {
+  const parse = (text: string): RuleHit[] => {
     const arr = JSON.parse(/\[[\s\S]*\]/.exec(text)?.[0] ?? '[]');
-    (cache.rules ??= {})[key] = (Array.isArray(arr) ? arr : []).filter(h => h && typeof h.path === 'string').map(h => ({ path: h.path, line: Number(h.line) || 0, rule: (h.from === 'yours' ? 'yours: ' : h.from === 'risk' ? 'risk: ' : '') + String(h.rule ?? ''), message: String(h.message ?? '') }));
+    return (Array.isArray(arr) ? arr : []).filter(h => h && typeof h.path === 'string').map(h => ({ path: h.path, line: Number(h.line) || 0, severity: SEV.includes(h.severity) ? h.severity : 'medium', ...(h.new === false ? { old: true } : {}),
+      rule: (h.from === 'yours' ? 'yours: ' : h.from === 'risk' ? 'risk: ' : '') + String(h.rule ?? ''), message: String(h.message ?? '') }));
+  };
+  // ponytail: two independent reads, merged: one read alone missed a real auth hole about one time in two. Upgrade: give it Read/Grep in the worktree
+  Promise.allSettled([ask(prompt), ask(prompt)]).then(rs => {
+    const ok = rs.flatMap(r => r.status === 'fulfilled' ? [r.value] : []);
+    if (!ok.length) throw (rs[0] as PromiseRejectedResult).reason;
+    (cache.rules ??= {})[key] = mergeHits(ok.flatMap(t => { try { return parse(t); } catch { return []; } }));
     save();
     ruleJobs.delete(key);
   }).catch(e => ruleJobs.set(key, { state: 'error', error: String(e.message ?? e) }));

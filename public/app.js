@@ -647,7 +647,8 @@ async function fixIt(i, btn) {
 const SNIPS = [];
 const snip = f => `<div class="fsnip"><a class="fsloc" data-file="${esc(f.path)}" data-line="${f.line}">${esc(f.path)}:${f.line}</a><div data-snip="${SNIPS.push(f) - 1}"></div></div>`;
 async function fillSnips() {
-  for (const el of document.querySelectorAll('[data-snip]')) {
+  // always the live page: a re-render during an await replaces the elements, so a list taken up front would fill detached ones
+  for (let el; (el = document.querySelector('[data-snip]'));) {
     const f = SNIPS[+el.dataset.snip];
     el.removeAttribute('data-snip');
     if (!f?.code?.length) { el.innerHTML = `<div class="en lintmsg"><div><span class="lmsg">${esc(f?.message ?? '')}</span>${f ? fixBtn(f) : ''}</div></div>`; continue; }
@@ -662,7 +663,9 @@ function todoItems(r) {
   return { c, raw, all: raw.filter(f => !isIgnored(f, ign)) };
 }
 const goneTests = r => r.files.filter(f => f.layer === 'tests' && f.status === 'D');
-const todoCount = r => todoItems(r).all.length + goneTests(r).length;
+// minor Claude findings (style / rule-only, or a problem the code had before this change) are listed but not counted
+const minor = f => CLAUDE_TOOLS.has(f.tool) && (f.old || f.severity === 'low');
+const todoCount = r => todoItems(r).all.filter(f => !minor(f)).length + goneTests(r).length;
 // a file named in the agent's words becomes a link (full path, or a name only one changed file has)
 const linkFiles = (s, r) => esc(s).replace(/[\w./-]+\.\w+/g, m => {
   const hits = r.files.filter(f => f.path === m || f.path.endsWith('/' + m)), p = hits.length === 1 ? hits[0].path : r.files.find(f => f.path === m)?.path;
@@ -688,12 +691,19 @@ function renderTodo() {
         ${fs.length > 3 ? `<details class="more"><summary>${fs.length - 3} more</summary>${fs.slice(3, 40).map(snip).join('')}${fs.length > 40 ? `<div class="muted">+${fs.length - 40} more. Open the files to see them.</div>` : ''}</details>` : ''}</div>`;
     }).join('');
   };
+  // Claude's findings one by one, worst first (security / money / data, then wrong behaviour); rule-only and style ones folded away
+  const sevOf = f => f.severity ?? 'medium', SEVN = { high: 'serious', medium: 'wrong behaviour' };
+  const claudeHtml = fs => {
+    const big = fs.filter(f => !minor(f)), low = fs.filter(minor);
+    return big.map(f => `<div class="chk"><div class="chkh"><span class="sev ${sevOf(f)}">${SEVN[sevOf(f)]}</span><span class="linttag ${f.tool}">${TOOLMK[f.tool] ?? '⚠'} ${esc(f.rule.replace(/^risk: /, ''))}</span></div>${snip(f)}</div>`).join('')
+      + (low.length ? `<details class="more"><summary>${low.length} minor: style, written rules, or a problem the code already had before this change</summary>${group(low)}</details>` : '');
+  };
   const stat = all.filter(f => !CLAUDE_TOOLS.has(f.tool)), rules = all.filter(f => CLAUDE_TOOLS.has(f.tool));
   const ran = ['eslint', 'biome', 'tsc', 'semgrep', 'jscpd', 'knip'].filter(t => !/does not use/.test(c.tools?.[t] ?? ''))
     .map(t => `<li><b>${TOOLS[t]}</b> <span class="muted">${esc(c.tools?.[t] ?? (c.state === 'running' ? 'running…' : ''))}</span></li>`).join('');
   const st = c.rulesState?.state;
   const rulesPart = !c.rulesState ? '<div class="muted">No code changed.</div>'
-    : st === 'done' ? (rules.length ? group(rules) : `<div class="ok">✓ Nothing found${c.rulesFile ? ': the change follows the written rules' : ''}.</div>`)
+    : st === 'done' ? (rules.length ? claudeHtml(rules) :`<div class="ok">✓ Nothing found${c.rulesFile ? ': the change follows the written rules' : ''}.</div>`)
     : st === 'running' ? '<div class="muted">Claude is checking the change…</div>'
     : !r.claude?.enabled ? '<div class="muted">Claude is off, so nothing reads the change for these.</div>'
     : `${st === 'error' ? `<div class="warn">The check failed: ${esc(c.rulesState.error)}</div>` : '<div class="muted">Runs when Claude summarizes the change.</div>'}<button data-rulescheck>Check now</button>`;

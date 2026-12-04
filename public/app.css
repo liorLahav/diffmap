@@ -504,3 +504,6 @@ body.ctrl .code :is(.fxtag, .linttag) { display: none; }
 .wt .tri .good { color: #7fc79a; }
 .wt .tri .warnc { color: #d9b36a; }
 .linttag.risk { color: #f0907a; background: #3a2420; }
+.chkh .sev { font-size: 13px; padding: 1px 8px; margin-right: 8px; font-weight: 600; }
+.chkh .sev.high { color: #ffd7d5; background: #5a1e1a; }
+.chkh .sev.medium { color: #f5e6c8; background: #4a3a1a; }
