@@ -11,7 +11,9 @@ test('checks report only problems the change made (added lines), incl. copy-past
   const block = Array.from({ length: 8 }, (_, i) => `  total += items[${i}].price * items[${i}].qty;`).join('\n');
   const a = `let a = 1;\nconsole.log(a);\nif (a == 1) { console.log(a); }\nexport function f(items) {\n  let total = 0;\n${block}\n  return total;\n}\n`;
   const b = `export function g(items) {\n  let total = 0;\n${block}\n  return total;\n}\n`;
+  const c = `export function h(x: number[]) {\n  let n = 0;\n${Array.from({ length: 6 }, (_, i) => `  for (const a of x) { if (a > ${i}) { if (a % 2) { n++; } else if (a % 3) { n--; } } }`).join('\n')}\n  return n;\n}\n`;
   const run = checksFor('t1', wt, [
+    { path: 'src/c.ts', text: c, added: new Set([5]) },
     { path: 'src/a.ts', text: a, added: new Set([3]) },
     { path: 'src/b.ts', text: b, added: new Set(Array.from({ length: 12 }, (_, i) => i + 1)) },
   ], false);
@@ -21,5 +23,6 @@ test('checks report only problems the change made (added lines), incl. copy-past
   assert.ok(!got.some(g => g.startsWith('biome:src/a.ts:useConst')), 'line 1 is old code, so it is not reported');
   assert.ok(got.some(g => g.startsWith('jscpd:src/b.ts:duplicate')), 'the new copy in b.ts is reported: ' + got.join());
   assert.ok(!got.some(g => g.startsWith('jscpd:src/a.ts')), 'the old copy in a.ts is not');
+  assert.ok(got.includes('biome:src/c.ts:noExcessiveCognitiveComplexity'), 'a too-complex function with added lines is reported: ' + got.join());
   assert.equal(run.tools.tsc, 'skipped: only for local worktrees');
 });

@@ -176,6 +176,7 @@ Rules:
 - Change only what is needed to fix this problem. Do not change behaviour, names or formatting elsewhere.
 - If the right fix is to delete a leftover file or code, do it only when nothing uses it.
 - If you cannot fix it safely, change nothing and say why.
+- If the fix needs more than about 30 changed lines, or changes how other code calls this code, change nothing. Start your reply with "Too big for a quick fix:" and say what the full fix needs.
 Reply with one sentence: what you changed.`, {
     cwd: wt,
     args: ['--allowedTools', 'Read', 'Grep', 'Glob', 'Edit', 'MultiEdit', '--disallowedTools', 'Bash', 'Write', 'NotebookEdit', '--permission-mode', 'acceptEdits'],

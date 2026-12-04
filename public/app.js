@@ -184,6 +184,7 @@ async function route(keepScroll) {
   else if (h.startsWith('#/files/')) await renderFiles(h.slice(8));
   else await renderOverview();
   view.scrollTop = scroll;
+  fillSnips();
 }
 window.addEventListener('hashchange', () => route(false));
 const go = h => { location.hash = h; };
@@ -399,7 +400,7 @@ function shorten(rows, shorts) {
   }
   return out.filter(r => !r.hide);
 }
-async function codeHtml(rows, lang, effects, shorts, path) {
+async function codeHtml(rows, lang, effects, shorts, path, snipLint) {
   if (!rows.length) return '';
   rows = shorten(rows, shorts);
   let lines;
@@ -410,9 +411,11 @@ async function codeHtml(rows, lang, effects, shorts, path) {
   // all-new code: green everywhere is noise, so only the gutter stays green and colour is left for meaning
   const allNew = rows.every(r => r.t === '+');
   const ch = rows.filter(r => r.t !== ' ' && r.i != null);
-  const bar = path ? `<div class="codebar">${ch.length ? `<button class="ghost" data-explain>${ch.some(r => S.en.has(path + ':' + r.i)) ? 'English shown' : 'Explain each line in English'}</button>` : ''}<button class="ghost" data-ask>Ask Claude about this</button></div>` : '';
+  const bar = path && !snipLint ? `<div class="codebar">${ch.length ? `<button class="ghost" data-explain>${ch.some(r => S.en.has(path + ':' + r.i)) ? 'English shown' : 'Explain each line in English'}</button>` : ''}<button class="ghost" data-ask>Ask Claude about this</button></div>` : '';
   return `<div class="code${allNew ? ' allnew' : ''}" data-path="${esc(path ?? '')}">${bar}${rows.map((r, i) => {
-    const fx = effectOf(r, effects), lt = r.t !== '-' && r.n ? S.lint.get(path)?.[r.n] : null;
+    const fx = effectOf(r, effects);
+    let lt = r.t !== '-' && r.n ? (snipLint ?? S.lint.get(path))?.[r.n]?.filter(x => !isIgnored({ ...x, path })) : null;
+    if (lt && !lt.length) lt = null;
     return `<div class="ln t${r.t === ' ' ? 's' : r.t === '+' ? 'a' : 'd'}${fx ? ' fxl fx-' + fx.cls : ''}${lt ? ' haslint' : ''}"${r.i != null ? ` data-i="${r.i}"` : ''}><span class="no">${r.o ?? ''}</span><span class="no">${r.n ?? ''}</span><span class="mk">${r.t === ' ' ? '' : r.t}</span><span class="src">${markCuts(lines[i] ?? '', r.cut)}</span>${lt ? lt.map(x => `<span class="linttag ${x.tool}" title="${esc(x.message)}">${TOOLMK[x.tool] ?? '⚠'} ${esc(x.rule)}</span>`).join('') : ''}${fx ? `<span class="fxtag">${esc(fx.tag)}</span>` : ''}</div>${enHtml(path, r)}${lt ? `<div class="en lintmsg">${lt.map(x => `<div><span class="enmk">${TOOLMK[x.tool] ?? '⚠'}</span><span class="lmsg"><b>${esc(TOOLS[x.tool] ?? x.tool)}:</b> ${esc(x.message)}</span>${fixBtn({ ...x, path, line: r.n })}</div>`).join('')}</div>` : ''}`;
   }).join('')}</div>`;
 }
@@ -560,18 +563,40 @@ function tourSteps() {
   return steps;
 }
 const goTour = i => go('#/tour/' + i);
-// static checks: what the change made (added lines / changed files). Each finding has a Fix button (Claude Code edits the worktree).
+// static checks: what the change made (added lines / changed files). Each finding is shown in its code, with why it matters,
+// a Fix button (Claude Code edits the worktree) and an Ignore button (old code you do not want to touch now).
 const TOOLS = { biome: 'Lint (Biome)', tsc: 'Types (tsc)', knip: 'Unused code (Knip)', jscpd: 'Copy-paste (jscpd)', semgrep: 'Security (Semgrep)', rules: 'Your written rules' };
 const TOOLMK = { rules: '✎', jscpd: '⧉', semgrep: '⛨', knip: '∅', tsc: 'T' };
-const FIXES = []; // ponytail: findings by index for the Fix buttons; grows per render, small
+const WHY = {
+  noExplicitAny: '`any` turns off type checks for this value. Wrong data can then pass through with no error.',
+  useConst: 'The value never changes. `const` tells the reader that, and stops a change by mistake later.',
+  useImportType: 'These imports are only types. `import type` makes that clear and removes them from the built code.',
+  useOptionalChain: '`a?.b` does the same as `a && a.b` and is easier to read.',
+  noDoubleEquals: '`==` converts types before it compares, so `"1" == 1` is true. `===` does not convert.',
+  noUnusedVariables: 'Nothing uses this. It is leftover code.', noUnusedImports: 'Nothing uses this import. It is leftover code.',
+  noExcessiveCognitiveComplexity: 'This function has too many branches and loops to keep in your head. Bugs hide in the paths nobody reads. Split it into smaller functions.',
+  duplicate: 'The same code is in two places. A later fix in one copy will miss the other copy.',
+  'unused-export': 'Nothing imports this export. It may be leftover code.', 'unused-file': 'Nothing imports this file. It may be a leftover copy.',
+  'unused-dependency': 'The package is installed but no code uses it. It makes installs slower and bigger.',
+  'unlisted-dependency': 'The code uses a package that package.json does not list. A clean install will fail.',
+};
+const TOOLWHY = { biome: 'Biome found a pattern that often causes bugs or makes code hard to read.', tsc: 'TypeScript says this code is not correct for its types. It can fail when it runs.',
+  semgrep: 'Semgrep found a pattern that can be a security problem.', rules: "This line breaks a rule in the repo's written rules.", knip: 'Knip found code that nothing uses.', jscpd: 'Copied code.' };
+const BIG = new Set(['noExcessiveCognitiveComplexity', 'duplicate', 'unused-file']); // fixes that usually touch many lines
+const FIXES = []; // ponytail: findings by index for the buttons; grows per render, small
 const fixState = new Map(); // finding key -> 'running' | answer
-const fkey = f => `${f.tool}|${f.path}|${f.line}|${f.rule}`;
+const fkey = f => `${f.tool}|${f.rule}|${f.path}|${f.text ?? f.line}`;
+const rkey = f => `${f.tool}|${f.rule}`;
+const ignored = () => new Set(store.get('ign:' + S.wt, []));
+const isIgnored = (f, ign = ignored()) => ign.has(fkey(f)) || ign.has(rkey(f));
+function ignore(k) { const s = ignored(); s.add(k); store.set('ign:' + S.wt, [...s]); route(true); }
 function fixBtn(f) {
-  if (!S.review?.checks?.canFix) return '';
+  const ign = `<button class="ghost fixbtn" data-ignore="${FIXES.push(f) - 1}" title="Hide this one. Use it for old code you do not want to change now.">Ignore</button>`;
+  if (!S.review?.checks?.canFix) return ign;
   const st = fixState.get(fkey(f));
   if (st === 'running') return '<span class="fixst">Claude is fixing…</span>';
-  if (st) return `<span class="fixst" title="${esc(st)}">✓ ${esc(st.slice(0, 90))}</span>`;
-  return `<button class="ghost fixbtn" data-fix="${FIXES.push(f) - 1}">Fix</button>`;
+  if (st) return `<span class="fixst${/^(Too big|Failed)/.test(st) ? ' no' : ''}" title="${esc(st)}">${/^(Too big|Failed)/.test(st) ? '' : '✓ '}${esc(st.slice(0, 140))}</span>${ign}`;
+  return `<button class="ghost fixbtn" data-fix="${FIXES.push(f) - 1}"${BIG.has(f.rule) ? ' title="Big change: Claude stops if it needs more than about 30 lines"' : ''}>${BIG.has(f.rule) ? 'Try to fix' : 'Fix'}</button>${ign}`;
 }
 async function fixIt(i, btn) {
   const f = FIXES[i], k = fkey(f);
@@ -580,13 +605,34 @@ async function fixIt(i, btn) {
   fixState.set(k, (r.ok ? '' : 'Failed: ') + r.answer);
   S.files.clear(); await loadReview(); route(true); // the file changed: reload it and the checks
 }
+// one finding, shown in its code: filled in after render by fillSnips (colouring is async)
+const SNIPS = [];
+const snip = f => `<div class="fsnip"><a class="fsloc" data-file="${esc(f.path)}" data-line="${f.line}">${esc(f.path)}:${f.line}</a><div data-snip="${SNIPS.push(f) - 1}"></div></div>`;
+async function fillSnips() {
+  for (const el of document.querySelectorAll('[data-snip]')) {
+    const f = SNIPS[+el.dataset.snip];
+    el.removeAttribute('data-snip');
+    if (!f?.code?.length) { el.innerHTML = `<div class="en lintmsg"><div><span class="lmsg">${esc(f?.message ?? '')}</span>${f ? fixBtn(f) : ''}</div></div>`; continue; }
+    const ext = f.path.split('.').pop();
+    el.outerHTML = await codeHtml(f.code, { ts: 'typescript', tsx: 'typescript', js: 'javascript', jsx: 'javascript', json: 'json' }[ext] ?? 'plaintext', {}, [], f.path, { [f.line]: [f] });
+  }
+}
 function checksHtml(r) {
-  const c = r.checks ?? {}, all = [...(c.findings ?? []), ...(c.rules ?? []).map(h => ({ ...h, tool: 'rules' }))];
-  const loc = f => `<span class="chkloc"><a data-file="${esc(f.path)}" data-line="${f.line}">${esc(f.path.split('/').pop())}:${f.line}</a> ${fixBtn(f)}</span>`;
+  const c = r.checks ?? {}, ign = ignored();
+  const raw = [...(c.findings ?? []), ...(c.rules ?? []).map(h => ({ ...h, tool: 'rules' }))];
+  const all = raw.filter(f => !isIgnored(f, ign)), nIgn = raw.length - all.length;
   const group = fs => {
     const byRule = {};
     fs.forEach(f => (byRule[f.rule] ??= []).push(f));
-    return Object.entries(byRule).sort((a, b) => b[1].length - a[1].length).map(([rule, fs]) => `<div class="chk"><span class="linttag ${fs[0].tool}">${TOOLMK[fs[0].tool] ?? '⚠'} ${esc(rule)}</span> <b>${fs.length}×</b> ${esc(fs[0].message)}<div class="chklocs">${fs.slice(0, 12).map(loc).join('')}${fs.length > 12 ? ` +${fs.length - 12}` : ''}</div></div>`).join('');
+    return Object.entries(byRule).sort((a, b) => b[1].length - a[1].length).map(([rule, fs]) => {
+      const f0 = fs[0], why = WHY[rule] ?? TOOLWHY[f0.tool] ?? '';
+      return `<div class="chk"><div class="chkh"><span class="linttag ${f0.tool}">${TOOLMK[f0.tool] ?? '⚠'} ${esc(rule)}</span> <b>${fs.length}×</b>
+        ${BIG.has(rule) ? '<span class="bigtag" title="The fix may change many lines. It can be out of scope for this change.">big change</span>' : ''}
+        <button class="ghost fixbtn" data-ignorerule="${FIXES.push(f0) - 1}" title="Hide every ${esc(rule)} finding in this repo">Ignore all</button></div>
+        ${why ? `<div class="why">${md(why)}</div>` : ''}
+        ${fs.slice(0, 3).map(snip).join('')}
+        ${fs.length > 3 ? `<details class="more"><summary>${fs.length - 3} more</summary>${fs.slice(3, 40).map(snip).join('')}${fs.length > 40 ? `<div class="muted">+${fs.length - 40} more. Open the files to see them.</div>` : ''}</details>` : ''}</div>`;
+    }).join('');
   };
   const tools = ['biome', 'tsc', 'semgrep', 'jscpd', 'knip'].map(t => {
     const fs = all.filter(f => f.tool === t), st = c.tools?.[t];
@@ -598,9 +644,10 @@ function checksHtml(r) {
     : st === 'done' ? (rules.length ? group(rules) : `<div class="muted">The change follows the rules in ${esc(c.rulesFile)}.</div>`)
     : st === 'running' ? `<div class="muted">Claude is checking the change against ${esc(c.rulesFile)}…</div>`
     : `${st === 'error' ? `<div class="warn">The check failed: ${esc(c.rulesState.error)}</div>` : ''}<button class="ghost" data-rulescheck>Check the change against ${esc(c.rulesFile)}</button>`;
-  const note = c.canFix ? '' : '<div class="muted">Fix buttons work only for a local worktree, not for a PR or a commit range.</div>';
-  const fx = c.fixing ?? {}, last = fx.running ? `<div class="fixst">Claude is fixing ${fx.running} problem${fx.running > 1 ? 's' : ''}…</div>` : fx.last ? `<div class="fixst">✓ Last fix: ${esc(fx.last)}</div>` : '';
-  return `${note}${last}${tools}<div class="tourq">Your written rules (${esc(c.rulesFile ?? 'none')})${st === 'done' ? ' · ' + rules.length : ''}</div>${rulesPart}`;
+  const note = `<div class="muted">Only problems on lines this change added. Old code is not checked.${c.canFix ? '' : ' Fix works only for a local worktree, not for a PR or a commit range.'}</div>`;
+  const fx = c.fixing ?? {}, last = fx.running ? `<div class="fixst">Claude is fixing ${fx.running} problem${fx.running > 1 ? 's' : ''}…</div>` : fx.last ? `<div class="fixst">Last fix: ${esc(fx.last)}</div>` : '';
+  const ignNote = nIgn ? `<div class="muted">${nIgn} ignored. <a data-unignore>Show them again</a></div>` : '';
+  return `${note}${last}${ignNote}${tools}<div class="tourq">Your written rules (${esc(c.rulesFile ?? 'none')})${st === 'done' ? ' · ' + rules.length : ''}</div>${rulesPart}`;
 }
 async function runRulesCheck() {
   await api('/api/rules-check?' + new URLSearchParams(P()), {}, { method: 'POST' }).catch(e => alert(e.message));
@@ -807,9 +854,12 @@ document.addEventListener('selectionchange', () => {
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-fix],[data-rulescheck],[data-prmine],[data-pr],[data-ask-repo],[data-explain],[data-ask],[data-chatnew],[data-chatclose],.ln[data-i]:not(.ts),[data-tour],[data-tourunit],[data-goto],[data-wt],[data-task],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
+  const t = e.target.closest('[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-prmine],[data-pr],[data-ask-repo],[data-explain],[data-ask],[data-chatnew],[data-chatclose],.ln[data-i]:not(.ts),[data-tour],[data-tourunit],[data-goto],[data-wt],[data-task],[data-flow],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
   if (!t) return;
   if (t.dataset.fix) return fixIt(+t.dataset.fix, t);
+  if (t.dataset.ignore) return ignore(fkey(FIXES[+t.dataset.ignore]));
+  if (t.dataset.ignorerule) return ignore(rkey(FIXES[+t.dataset.ignorerule]));
+  if (t.hasAttribute('data-unignore')) { store.set('ign:' + S.wt, []); return route(true); }
   if (t.hasAttribute('data-rulescheck')) return runRulesCheck();
   if (t.dataset.prmine) { S.minePRs = t.dataset.prmine === '1'; store.set('minePRs', S.minePRs); return renderSide(); }
   if (t.dataset.pr) return openPR(t.dataset.prwt, +t.dataset.pr, t);

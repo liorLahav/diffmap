@@ -58,8 +58,7 @@ async function runAll(wt: string, files: ChangedFile[], local: boolean, r: Check
     // temp copy of the changed files (new text), so PRs never run code and the worktree is never touched
     for (const f of files) if (LINTABLE.test(f.path)) { const p = join(dir, f.path); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, f.text); }
     const cfgName = ['biome.json', 'biome.jsonc'].find(n => existsSync(join(wt, n)));
-    writeFileSync(join(dir, cfgName ?? 'biome.json'), cfgName ? readFileSync(join(wt, cfgName), 'utf8')
-      : JSON.stringify({ root: true, vcs: { enabled: false }, files: { ignoreUnknown: true }, javascript: { parser: { unsafeParameterDecoratorsEnabled: true } } }));
+    writeFileSync(join(dir, cfgName ?? 'biome.json'), biomeConfig(cfgName && readFileSync(join(wt, cfgName), 'utf8')));
     const jobs: [Tool, () => Promise<Finding[] | string>][] = [
       ['biome', () => biome(dir)],
       ['semgrep', () => semgrep(dir)],
@@ -74,12 +73,24 @@ async function runAll(wt: string, files: ChangedFile[], local: boolean, r: Check
         // keep what the change is responsible for: findings in changed files, on added lines (tsc / unused files: any line)
         const mine = got.map(f => ({ ...f, path: norm(f.path) })).filter(f => byPath.has(f.path))
           .map(f => ({ ...f, added: byPath.get(f.path)!.added.has(f.line) }))
-          .filter(f => f.added || f.tool === 'tsc' || f.rule === 'unused-file');
+          .filter(f => f.added || f.tool === 'tsc' || f.rule === 'unused-file'
+            // ponytail: Biome reports complexity on the function's first line; count it when lines were added in the next 60 lines (use the unit range if this misfires)
+            || (f.rule === 'noExcessiveCognitiveComplexity' && [...byPath.get(f.path)!.added].some(n => n >= f.line && n < f.line + 60)));
         r.findings.push(...mine);
         r.tools[tool] = `${mine.length} found`;
       } catch (e) { r.tools[tool] = 'failed: ' + (e as Error).message.slice(0, 200); }
     }));
   } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+/** the repo's biome.json (or a default), plus the complexity rule: too many branches in one function */
+function biomeConfig(repo: string | undefined) {
+  // biome-ignore lint/suspicious/noExplicitAny: free-form JSON config
+  let j: any;
+  try { j = repo ? JSON.parse(repo) : { root: true, vcs: { enabled: false }, files: { ignoreUnknown: true }, javascript: { parser: { unsafeParameterDecoratorsEnabled: true } } }; }
+  catch { return repo!; } // ponytail: JSONC with comments stays as is (no complexity rule)
+  ((((j.linter ??= {}).rules ??= {}).complexity ??= {}).noExcessiveCognitiveComplexity ??= 'warn');
+  return JSON.stringify(j);
 }
 
 async function biome(dir: string): Promise<Finding[]> {

@@ -167,8 +167,15 @@ function withClaude(key: string, r: Review) {
   const job = jobOf(key);
   const missing = r.claudeReq.units.filter(u => !cache.units[u.key]).length + r.claudeReq.flows.filter(f => !cache.flows[f.key]).length
     + (cache.headlines[r.claudeReq.headlineKey] ? 0 : 1);
-  const checks = { ...(m as unknown as { checks: object }).checks, state: r.run.state, tools: r.run.tools, findings: r.run.findings, fixing: fixJob(r.model.wt as string), rules: r.rulesKey ? cache.rules?.[r.rulesKey] : undefined, rulesState: r.rulesKey ? rulesJob(r.rulesKey) : undefined };
+  const checks = { ...(m as unknown as { checks: object }).checks, state: r.run.state, tools: r.run.tools, findings: r.run.findings.map(f => withCode(r, f)), fixing: fixJob(r.model.wt as string), rules: r.rulesKey ? cache.rules?.[r.rulesKey]?.map(f => withCode(r, f)) : undefined, rulesState: r.rulesKey ? rulesJob(r.rulesKey) : undefined };
   return { ...m, checks, claude: { ...job, version: job.version * 1000 + checksState.version, enabled: claudeEnabled, missing } };
+}
+
+/** a finding plus the code around it (diff rows: 2 before, 2 after, removed lines too), so the list can show where and why */
+function withCode<T extends { path: string; line: number }>(r: Review, f: T) {
+  const rows = r.diff.get(f.path)?.rows ?? [];
+  const i = rows.findIndex(x => x.t !== '-' && x.n === f.line);
+  return { ...f, text: rows[i]?.s.trim() ?? '', code: i < 0 ? [] : rows.slice(Math.max(0, i - 3), i + 3).map(({ t, o, n, s }) => ({ t, o, n, s })) };
 }
 
 function fileView(r: Review, wt: string, path: string) {
@@ -190,8 +197,8 @@ function fileView(r: Review, wt: string, path: string) {
   // what each line does (DB, queue, outside call…), keyed by new-file line number, for colouring
   const effects: Record<number, { kind: string; text: string }> = {};
   for (const u of r.files.get(path)?.units ?? []) for (const f of u.facts) effects[f.line] ??= { kind: f.kind, text: (f.op ? f.op + ' ' : '') + f.target };
-  const lint: Record<number, { tool: string; rule: string; message: string }[]> = {};
-  for (const f of [...r.run.findings, ...(r.rulesKey ? (cache.rules?.[r.rulesKey] ?? []).map(h => ({ ...h, tool: 'rules' })) : [])]) if (f.path === path) (lint[f.line] ??= []).push(f);
+  const lint: Record<number, { tool: string; rule: string; message: string; text: string }[]> = {};
+  for (const f of [...r.run.findings, ...(r.rulesKey ? (cache.rules?.[r.rulesKey] ?? []).map(h => ({ ...h, tool: 'rules' })) : [])]) if (f.path === path) (lint[f.line] ??= []).push({ ...f, text: rows.find(x => x.t !== '-' && x.n === f.line)?.s.trim() ?? '' });
   return { path, lang, rows, ...sk, effects, lint, shorts: shortenings(path, newText(rows)), status: d?.status ?? 'same', loaded: !!rows.length || !d };
 }
 

@@ -290,3 +290,12 @@ pre.err { color: var(--delm); white-space: pre-wrap; font-size: 11px; }
 .en.lintmsg div .lmsg { flex: 1; }
 .linttag.jscpd, .linttag.knip { color: #d7ba7d; background: #3a3020; }
 .linttag.semgrep { color: #ff6b6b; background: #4a1a1a; }
+.chkh { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.chkh .fixbtn { margin-left: auto; }
+.chk .why { margin: 6px 0 8px; color: #c8c8c8; font-size: 13px; }
+.fsnip { margin: 6px 0 10px; }
+.fsloc { font: 12px ui-monospace, monospace; color: #9cdcfe; cursor: pointer; }
+.fsnip .code { margin-top: 2px; }
+.bigtag { font-size: 11px; padding: 0 6px; border-radius: 3px; color: #d7ba7d; border: 1px solid #d7ba7d66; }
+.fixst.no { color: #d7ba7d; }
+details.more summary { cursor: pointer; color: #9cdcfe; font-size: 12px; margin: 4px 0; }
