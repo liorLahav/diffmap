@@ -257,7 +257,7 @@ function fallbackHeadline(r) {
   const parts = [[n('route'), 'route', 'routes'], [n('async'), 'job/event handler', 'job/event handlers'], [n('migration'), 'migration', 'migrations'],
     [n('schema'), 'schema change', 'schema changes'], [n('logic'), 'file with other changed logic', 'files with other changed logic']]
     .filter(([c]) => c).map(([c, one, many]) => `${c} ${c > 1 ? many : one}`);
-  return !r.stats.files ? 'Nothing changed on this branch compared to main.' : parts.length ? `Touches ${parts.join(', ')}.` : 'No routes, jobs or DB changes found. See Files.';
+  return !r.stats.files ? 'Nothing changed on this branch compared to main.' : parts.length ? `Touches ${parts.join(', ')}.` : r.flows.some(f => f.status === 'affected') ? `Changes code that ${r.flows.filter(f => f.status === 'affected').length} existing entry point${r.flows.filter(f => f.status === 'affected').length > 1 ? 's run' : ' runs'}.` : 'No routes, jobs or DB changes found. See Files.';
 }
 
 
@@ -437,13 +437,20 @@ function problemsIn(u, ign = ignored()) {
   const c = S.review.checks ?? {};
   return [...(c.findings ?? []), ...(c.rules ?? []).map(h => ({ ...h, tool: claudeTool(h) }))].filter(f => f.path === u.file && f.line >= u.start && f.line <= u.end && !isIgnored(f, ign)).length;
 }
+// a monorepo: which services (folders with their own package.json, go.mod…) the change edits
+const svcOf = f => (S.review?.services ?? []).find(d => f.startsWith(d + '/')) ?? '';
+function svcLine(r) {
+  const hit = [...new Set(r.files.map(f => svcOf(f.path)))];
+  if (!r.services?.length || !hit.length) return '';
+  return `<p class="svcs">Changed in ${hit.map(d => d ? `<b title="${esc(d)}">${esc(d.split('/').pop())}</b> <span class="muted">${esc(d)}</span>` : '<b>repo root</b>').join(' · ')}</p>`;
+}
 function about(r) {
   const n = r.notes, c = r.claude;
   const [first, ...more] = r.headline?.split(/(?<=\.)\s+/) ?? [];
   const title = r.pr?.title || n?.goal || first || fallbackHeadline(r);
   const said = title === first ? more.join(' ') : r.headline ?? '';
   return `<div class="about"><h1>${esc(title)}</h1>
-    ${said ? `<p>${esc(said)}</p>` : c?.enabled && c.state === 'running' ? '<p class="muted">Claude is writing what this change does…</p>' : ''}
+    ${svcLine(r)}${said ? `<p>${esc(said)}</p>` : c?.enabled && c.state === 'running' ? '<p class="muted">Claude is writing what this change does…</p>' : ''}
     ${r.pr ? `<details class="more"><summary>What the PR author wrote</summary>${prBlock(r.pr, true)}</details>` : ''}${notesCard(r)}</div>`;
 }
 // no notes from the agent: the agent knows why it did things, so ask it first (/diffmap-notes); else Claude reads the code and writes them
@@ -533,7 +540,7 @@ async function renderStep(cur, flat) {
   const taskRisks = cur.si === 0 && p.task && ps.findIndex(x => x.task === p.task) === cur.pi ? p.task.risks ?? [] : [];
   const risks = cur.si === 0 && p.f ? [...new Set([...taskRisks, p.f.risk, ...staticRisks(p.f.facts)].filter(Boolean))] : [];
   $('#stepv').innerHTML = `
-    <div class="stephead"><h2>${esc(u.name)}</h2><span class="st st-${u.change ?? 'unchanged'}">${u.change ?? 'unchanged'}</span><a class="loc" data-file="${esc(u.file)}" data-line="${u.start}">${esc(u.file)}:${u.start}</a></div>
+    <div class="stephead"><h2>${esc(u.name)}</h2><span class="st st-${u.change ?? 'unchanged'}">${u.change ?? 'unchanged'}</span>${svcOf(u.file) ? `<span class="svc" title="service: ${esc(svcOf(u.file))}">${esc(svcOf(u.file).split('/').pop())}</span>` : ''}<a class="loc" data-file="${esc(u.file)}" data-line="${u.start}">${esc(u.file)}:${u.start}</a></div>
     <div class="usum">${sayMark(u)}${esc(say(u))}</div>
     ${from.length || to.length ? `<div class="nbrs">${from.length ? `<span class="muted">Called by</span> ${from.slice(0, 4).map(x => link(x.id)).join(', ')}` : ''}${from.length && to.length ? ' <span class="arr">·</span> ' : ''}${to.length ? `<span class="muted">Calls</span> ${to.slice(0, 5).map(link).join(', ')}` : ''}</div>` : ''}
     <div id="stepcode"><div class="muted">Loading code…</div></div>
@@ -1140,9 +1147,27 @@ document.addEventListener('click', e => { if (e.target.closest('[data-goto-open]
 
 // ---------- System map: the whole repo around the change (or around a box you clicked): callers 2 up, callees 2 down, the routes that reach them and the data they touch.
 // Plain words (what it does, for anyone) or technical (Class.method, file:line, table and route names). Click a box to centre on it ----------
-const human = n => n.replace(/^Mock|DB$|Repository$|Service$|Resolver$/g, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim().toLowerCase().replace(/^./, c => c.toUpperCase());
+const human = n => n.replace(/^Mock|DB$|Repository$|Service$|Resolver$|Controller$/g, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim().toLowerCase().replace(/^./, c => c.toUpperCase());
 const clip = (t, n = 8) => { const w = String(t ?? '').split(/\s+/); return w.slice(0, n).join(' ') + (w.length > n ? '…' : ''); };
-const ROLE = f => /resolver|controller|route|handler/i.test(f) ? 'API' : /repositor|db|dao|model/i.test(f) ? 'data access' : /service/i.test(f) ? 'logic' : '';
+// what part of the system a box is: from what it does (serves a route, runs on an event, touches data), else from its file's name
+const ROLE = n => n.facts.some(f => f.kind === 'route') ? 'API endpoint' : n.facts.some(f => f.kind === 'trigger') ? 'runs on an event or job'
+  : /resolver|controller|routes?\b|handler/i.test(n.file) ? 'API' : /repositor|(^|\/)(db|dao|models?)\/|\.(model|entity|dao)\./i.test(n.file) ? 'data access'
+  : /service/i.test(n.file) ? 'logic' : /(^|\/)(utils?|lib|helpers?|shared|common)\//i.test(n.file) ? 'helper' : '';
+// what a function gets and gives, read from its signature: "gets items, total → gives id"
+const splitTop = s => { const out = []; let d = 0, cur = ''; for (const c of s) { if ('([{<'.includes(c)) d++; else if (')]}>'.includes(c)) d--; if ((c === ',' || c === ';') && !d) { out.push(cur); cur = ''; } else cur += c; } out.push(cur); return out.map(x => x.trim()).filter(Boolean); };
+const fieldsOf = t => { t = t.trim(); return /^\{[\s\S]*\}$/.test(t) ? splitTop(t.slice(1, -1)).map(x => x.split(/[?:=]/)[0].trim()).filter(Boolean) : null; };
+function io(sig) {
+  if (!sig) return null;
+  const s = sig.replace(/@\w+\((?:[^()]|\([^()]*\))*\)\s*/g, '').replace(/\s+/g, ' '), i = s.indexOf('(');
+  if (i < 0) return null;
+  let d = 0, j = i; for (; j < s.length; j++) { if (s[j] === '(') d++; else if (s[j] === ')' && !--d) break; }
+  const gets = splitTop(s.slice(i + 1, j)).map(p => { const c = p.search(/[?]?:(?![^{]*\})/), name = (c < 0 ? p : p.slice(0, c)).replace(/=.*$/, '').replace(/^\.\.\./, '').trim(), fd = fieldsOf(name) ?? fieldsOf(c < 0 ? '' : p.slice(c).replace(/^\??:/, ''));
+    return /^\{/.test(name) || (fd && (name.length <= 2 || /^(body|input|dto|data|args|params|payload|options|opts)$/i.test(name))) ? fd?.join(', ') : fd ? `${name} (${fd.join(', ')})` : name; }).filter(Boolean);
+  let ret = /^\s*:\s*(.+)$/.exec(s.slice(j + 1))?.[1]?.trim() ?? '';
+  ret = ret.replace(/^Promise<([\s\S]*)>$/, '$1').trim();
+  const gives = /^(void|undefined|never|unknown|any)?$/.test(ret) ? '' : fieldsOf(ret)?.join(', ') ?? clip(ret, 3);
+  return { gets: gets.slice(0, 4), gives };
+}
 async function drawSystem() {
   const el = $('#sys'), tool = $('#systool');
   if (!el) return;
@@ -1163,34 +1188,64 @@ async function drawSystem() {
   const lines = ['flowchart TD'], clicks = {}, ids = new Map(), extra = new Map(), links = [], seen = new Set();
   const link = (l, st) => { if (seen.has(l)) return; seen.add(l); lines.push(l); links.push(when === 'diff' ? st : 'same'); };
   const nid = id => ids.get(id) ?? (ids.set(id, 's' + ids.size), ids.get(id));
-  const say1 = n => { const u = S.review.units[n.id]; const t = u ? say(u) : n.doc; return t ? clip(t.split(/(?<=\.)\s/)[0], 9) : ''; };
+  // its one-line story; a summary that only repeats the name says nothing
+  const say1 = n => { const u = S.review.units[n.id], t = (u ? say(u) : n.doc)?.trim(), bare = x => x.toLowerCase().replace(/[^a-z]/g, '');
+    return t && bare(t) !== bare(n.name.split('.').pop()) ? clip(t.split(/(?<=\.)\s/)[0], 9) : ''; };
   const fkey = f => f.kind + '|' + f.target + '|' + (f.op ?? '');
-  for (const n of g.nodes.filter(n => show(n.state))) {
+  // a monorepo: every box sits inside the service (the folder with its own package.json, go.mod…) it lives in
+  const shownN = g.nodes.filter(n => show(n.state));
+  const svcList = [...new Set(shownN.map(n => n.service).filter(Boolean))], grouped = svcList.length > 0;
+  const svcId = s => 'SVC' + svcList.indexOf(s), svcName = s => s.split('/').pop();
+  const inSvc = new Map(svcList.map(s => [s, []]));
+  const put = (svc, l) => (grouped && svc ? inSvc.get(svc) : lines).push(l);
+  // calls into another service: an outgoing HTTP call whose path matches a route one of the services serves
+  const pathOf = t => t.replace(/^\w+\s+/, '').replace(/\$\{[^}]*\}/g, '').replace(/^https?:\/\/[^/]+/, '').replace(/[?#].*$/, '') || '/';
+  const routes = shownN.flatMap(n => [...n.facts, ...n.factsBefore].filter(f => f.kind === 'route' && !/^GraphQL/.test(f.target)).map(f => {
+    const [verb, p = '/'] = f.target.split(/\s+/);
+    return { svc: n.service, verb, target: f.target, re: new RegExp('(^|/)' + p.replace(/^\/+/, '').replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/:\w+/g, '[^/]+') + '/?$') };
+  }));
+  const calleeOf = (n, f) => { const verb = f.target.split(/\s+/)[0], p = pathOf(f.target);
+    return routes.find(r => r.svc !== n.service && (r.verb === verb || r.verb === 'ALL') && r.re.test(p))
+      ?? (svcList.find(s => s !== n.service && f.target.toLowerCase().includes(svcName(s).toLowerCase())) ? { svc: svcList.find(s => s !== n.service && f.target.toLowerCase().includes(svcName(s).toLowerCase())) } : null); };
+  // two boxes with the same name (a controller's place and a service's place): add whose it is
+  const short = n => human(n.name.split('.').pop()), dup = new Set(shownN.map(short).filter((t, i, a) => a.indexOf(t) !== i));
+  const title = n => dup.has(short(n)) && n.name.includes('.') ? `${short(n)} (${n.name.split('.').slice(-2)[0].replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()})` : short(n);
+  for (const n of shownN) {
     const k = nid(n.id);
     const cls = n.id === focus ? 'focus' : when === 'diff' ? { added: 'new', removed: 'rem', changed: 'chg', same: 'same' }[n.state] : when === 'before' ? 'same' : n.change === 'added' ? 'new' : n.change ? 'chg' : 'same';
-    const label = tech ? `${ML(n.name)}<br/><span class='dcode'>${ML(n.file)}:${n.line}</span>`
-      : `${ML(human(n.name.split('.').pop()))}${ROLE(n.file) ? `<br/><span class='dcode'>${ROLE(n.file)}</span>` : ''}${say1(n) ? `<br/><span class='dsay'>${ML(say1(n))}</span>` : ''}`;
-    lines.push(`${k}["${label}"]:::${cls}`); clicks[k] = n.id;
+    const x = io(n.sig), role = ROLE(n);
+    const label = tech ? `${ML(n.name)}<br/><span class='dcode'>${ML(n.file)}:${n.line}</span>${n.sig ? `<br/><span class='dcode'>${ML(clip(n.sig.replace(/@\w+\((?:[^()]|\([^()]*\))*\)\s*/g, '').replace(/</g, '‹').replace(/>/g, '›'), 12))}</span>` : ''}`
+      : `${ML(title(n))}${role ? `<br/><span class='dcode'>${role}</span>` : ''}${say1(n) ? `<br/><span class='dsay'>${ML(say1(n))}</span>` : ''}${x && (x.gets.length || x.gives) ? `<br/><span class='dcode'>${ML([x.gets.length ? 'gets ' + x.gets.join(', ') : '', x.gives ? 'gives ' + x.gives : ''].filter(Boolean).join(' → '))}</span>` : ''}`;
+    put(n.service, `${k}["${label}"]:::${cls}`); clicks[k] = n.id;
     // what it touches, then or now: in diff mode a read or route only one side has is added or removed
     const now = new Set(n.facts.map(fkey)), then = new Set(n.factsBefore.map(fkey));
     const fs = uniqFacts(when === 'before' ? n.factsBefore : when === 'after' ? n.facts : [...n.facts, ...n.factsBefore]);
     for (const f of fs) {
       const st = now.has(fkey(f)) && then.has(fkey(f)) ? 'same' : now.has(fkey(f)) ? 'added' : 'removed';
       if (f.kind === 'route' || f.kind === 'trigger') {
-        const client = 'C' + (f.kind === 'trigger' ? 'evt' : /graphql/i.test(f.target) ? 'gql' : 'http');
-        if (!extra.has(client)) { extra.set(client, 1); lines.push(`${client}(["${f.kind === 'trigger' ? (tech ? 'Event / job' : 'Something happens') : tech ? (/graphql/i.test(f.target) ? 'GraphQL client' : 'HTTP client') : 'App or website'}"]):::start`); }
-        const rk = 'R' + nid('r:' + f.target);
-        if (!extra.has(rk)) { extra.set(rk, 1); lines.push(`${rk}>"${ML(tech ? f.target : 'asks: ' + human(f.target.split(/\s+/).pop()))}"]:::screen`); link(`${client} --> ${rk}`, st); }
+        const gql = /^GraphQL/i.test(f.target), client = 'C' + (f.kind === 'trigger' ? 'evt' : gql ? 'gql' : 'http');
+        if (!extra.has(client)) { extra.set(client, 1); lines.push(`${client}(["${f.kind === 'trigger' ? (tech ? 'Event / job' : 'Something happens') : tech ? (gql ? 'GraphQL client' : 'HTTP client') : 'App, website or another service'}"]):::start`); }
+        const rk = 'R' + nid('r:' + f.target), [w1, w2, ...rest] = f.target.split(/\s+/);
+        const said = tech ? f.target : gql ? `asks: ${human(rest.join(' ') || w2)} (${w2})` : f.kind === 'trigger' ? `when: ${f.target}` : `asks: ${f.target}`;
+        if (!extra.has(rk)) { extra.set(rk, 1); put(n.service, `${rk}>"${ML(said)}"]:::screen`); link(`${client} --> ${rk}`, st); }
         link(`${rk} --> ${k}`, st);
+      } else if (f.kind === 'http' && calleeOf(n, f)) {
+        const c = calleeOf(n, f);
+        link(`${k} -- "${ML(tech ? f.target : 'calls ' + svcName(c.svc))}" --> ${c.target ? 'R' + nid('r:' + c.target) : svcId(c.svc)}`, st);
       } else if (f.kind === 'db' || f.kind === 'http' || f.kind === 'publish') {
         const dk = 'D' + nid(f.kind + ':' + f.target);
-        if (!extra.has(dk)) { extra.set(dk, 1); const t = ML(tech ? f.target : f.kind === 'db' ? human(f.target) + ' data' : human(f.target)); lines.push(f.kind === 'db' ? `${dk}[("${t}")]:::data` : f.kind === 'http' ? `${dk}>"${t}"]:::outside` : `${dk}[/"${t}"/]:::outside`); }
+        const said = tech ? f.target : f.kind === 'db' ? human(f.target) + ' data' : f.kind === 'http' ? 'outside: ' + pathOf(f.target).replace(/^\/$/, f.target) : human(f.target);
+        if (!extra.has(dk)) { extra.set(dk, 1); const t = ML(said); lines.push(f.kind === 'db' ? `${dk}[("${t}")]:::data` : f.kind === 'http' ? `${dk}>"${t}"]:::outside` : `${dk}[/"${t}"/]:::outside`); }
         link(`${k} -- ${f.kind === 'db' ? (f.op === 'write' ? 'writes' : 'reads') : f.kind === 'http' ? 'calls' : 'sends'} --> ${dk}`, st);
       }
     }
   }
-  const shown = new Set(g.nodes.filter(n => show(n.state)).map(n => n.id));
+  const shown = new Set(shownN.map(n => n.id));
   for (const [a, b, st] of g.edges) if (shown.has(a) && shown.has(b) && show(st)) link(`${nid(a)} --> ${nid(b)}`, st);
+  // the service boxes go first (links only count after them, so linkStyle numbers stay right); a service the change touches is outlined
+  if (grouped) lines.splice(1, 0, ...svcList.flatMap(s => { const hit = shownN.some(n => n.service === s && n.state !== 'same');
+    return [`subgraph ${svcId(s)}["${ML(tech ? s : svcName(s) + ' service' + (hit ? ' · changed here' : ''))}"]`, 'direction TB', ...inSvc.get(s), 'end',
+      `style ${svcId(s)} fill:#1f1e1a,stroke:${hit ? '#f0b429' : '#4a4840'},stroke-width:${hit ? 2 : 1}px,color:#e8e6df`]; }));
   links.forEach((st, k) => { if (st === 'removed') lines.push(`linkStyle ${k} stroke:#f85149,stroke-width:2px,stroke-dasharray:6 4`); if (st === 'added') lines.push(`linkStyle ${k} stroke:#3fb950,stroke-width:2.5px`); });
   const src = lines.join('\n') + DEFS + '\nclassDef focus fill:#3a2a10,stroke:#f0b429,stroke-width:3px,color:#fff4dc';
   try { const { svg } = await mermaid.render('sy' + (++mmId), src); el.innerHTML = svg; }

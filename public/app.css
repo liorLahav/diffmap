@@ -560,3 +560,5 @@ body.loading::before { opacity: 1; animation: loadbar 1s linear infinite; }
 .systool .seg { display: inline-flex; gap: 8px; margin-right: 14px; } .systool .dleg { margin-left: 0; }
 .fscope { display: flex; gap: 10px; margin-bottom: 6px; }
 .sysc { margin-bottom: 8px; } .sysc a { cursor: pointer; color: var(--accent); font-size: 12px; } .sysc p { margin: 4px 0 0; }
+.svcs { margin: 2px 0 6px; font-size: 13px; } .svcs .muted { font-size: 11.5px; }
+.svc { font-size: 11px; padding: 1px 7px; border-radius: 9px; border: 1px solid #f0b42966; color: #f0b429; margin-right: 6px; }

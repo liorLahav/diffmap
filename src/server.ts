@@ -260,6 +260,11 @@ function withCode<T extends { path: string; line: number }>(r: Review, f: T) {
 // every file in the repo, for Files > All files (git's own list: tracked + new, minus ignored)
 const trees = new WeakMap<Review, Promise<string[]>>();
 const treeOf = (r: Review, wt: string) => trees.get(r) ?? (trees.set(r, listSource(wt)), trees.get(r)!);
+// a monorepo's services: every folder below the root that has its own manifest (package.json, go.mod, …). A file belongs to the deepest one above it
+const MANIFEST = /(^|\/)(package\.json|project\.json|go\.mod|pyproject\.toml|setup\.py|requirements\.txt|Cargo\.toml|pom\.xml|build\.gradle(\.kts)?|composer\.json|Gemfile|[^/]+\.csproj)$/;
+const svcs = new WeakMap<Review, Promise<string[]>>();
+const servicesOf = (r: Review, wt: string) => svcs.get(r) ?? (svcs.set(r, treeOf(r, wt).then(t => [...new Set(t.filter(p => MANIFEST.test(p) && p.includes('/') && !NOISE.test(p) && !/(^|\/)(test|tests|fixtures?|examples?)\//.test(p)).map(p => p.slice(0, p.lastIndexOf('/'))))].sort((a, b) => b.length - a.length))), svcs.get(r)!);
+const serviceIn = (svc: string[], file: string) => svc.find(d => file.startsWith(d + '/')) ?? '';
 function fileView(r: Review, wt: string, path: string, known = false) {
   const d = r.diff.get(path);
   let rows = d?.rows;
@@ -367,7 +372,7 @@ createServer(async (req, res) => {
       });
     }
     const r = await buildReview(wt, baseSpec);
-    if (url.pathname === '/api/review') return send(res, 200, withClaude(key, r));
+    if (url.pathname === '/api/review') return send(res, 200, { ...withClaude(key, r), services: await servicesOf(r, wt) });
     if (url.pathname === '/api/file') {
       const p = q.get('path') ?? '';
       const v = fileView(r, wt, p, !r.files.has(p) && !r.diff.has(p) && (await treeOf(r, wt)).includes(p));
@@ -392,16 +397,17 @@ createServer(async (req, res) => {
       };
       walk(id => [...(callers.get(id) ?? [])], up); walk(calls, down);
       const facts = (u?: Unit) => u?.facts.filter(f => f.kind !== 'migration' && f.kind !== 'schema') ?? [];
+      const svc = await servicesOf(r, wt);
       const nodes = [...keep].map(id => {
         const u = A.get(id) ?? B.get(id)!;
         const state = !B.has(id) ? 'added' : !A.has(id) ? 'removed' : A.get(id)!.change ? 'changed' : 'same';
-        return { id, name: u.name, file: u.file, line: u.start, kind: u.kind, change: A.get(id)?.change, state, doc: u.doc?.slice(0, 160), facts: facts(A.get(id)), factsBefore: facts(B.get(id)) };
+        return { id, name: u.name, file: u.file, line: u.start, kind: u.kind, change: A.get(id)?.change, state, doc: u.doc?.slice(0, 160), sig: u.sig?.slice(0, 200), service: serviceIn(svc, u.file), facts: facts(A.get(id)), factsBefore: facts(B.get(id)) };
       });
       const edges = nodes.flatMap(n => calls(n.id).filter(c => keep.has(c) && c !== n.id).map(c => {
         const now = !!A.get(n.id)?.calls.includes(c), then = !!B.get(n.id)?.calls.includes(c);
         return [n.id, c, now && then ? 'same' : now ? 'added' : 'removed'];
       }));
-      return send(res, 200, { focus: focus && has(focus) ? focus : '', seeds, nodes, edges });
+      return send(res, 200, { focus: focus && has(focus) ? focus : '', seeds, nodes, edges, services: svc });
     }
     if (url.pathname === '/api/goto') {
       // Ctrl+P: any function, file or DB table in the whole repo, not only the change. A table lists every function that touches it
