@@ -131,6 +131,18 @@ Cut: embeddings, ML clustering, a graph database. Call graph + names + one Claud
 - Done: a service inside another (`services/users/plugins/audit`) draws inside its parent's frame, not as a sibling. Check first whether siblings read better.
 - Size: S.
 
+### 24. Big files (from QA round 2)
+- Done: a 24k-line file opens in Files in under 3s (today 42s, one open block, no folds). Fold long unchanged runs; render lazily.
+- Size: M.
+
+### 25. Renames and binary files (from QA round 2)
+- Done: a renamed file shows as one "moved" line and its functions as unchanged, not delete + add (drop `--no-renames` in git.ts). A committed binary file shows A/D, not always M. Overlaps #9.
+- Size: S.
+
+### 26. Small UI (from QA round 2)
+- Done: the Ask Claude button follows scroll; an unchanged file you open on purpose is not fully folded; a loading sign while the System map redraws; usable at 375px and 700px.
+- Size: M.
+
 ## Cut
 - Monaco full-file diff as a main view (keep as "open raw diff" link only).
 - Frontend (Angular/React) analysis: user is backend-first.

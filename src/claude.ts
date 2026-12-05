@@ -154,26 +154,27 @@ ${code}`;
 
 const STE = `Write in ASD-STE100 Simplified Technical English: max 20 words per sentence, one idea per sentence, active voice, present tense, simple common words, no filler.`;
 const sha = (x: string) => createHash('sha1').update(x).digest('hex');
-const trivial = (s: string) => /^\s*[{}()[\];,]*\s*$/.test(s);
+const trivial = (s: string) => /^[\s{}()[\];,]*$/.test(s); // also ") {" and "});": they mean nothing alone
 
 // line translation is one short call per chunk: at most 3 claude processes at once, the rest wait their turn
 let lineSlots = 3;
 const lineQueue: (() => void)[] = [];
-async function lineSlot<T>(fn: () => Promise<T>): Promise<T> {
-  if (lineSlots > 0) lineSlots--; else await new Promise<void>(r => lineQueue.push(r));
+async function lineSlot<T>(fn: () => Promise<T>, first = false): Promise<T> {
+  // first: lines someone is looking at go ahead of the background warm-up
+  if (lineSlots > 0) lineSlots--; else await new Promise<void>(r => (first ? lineQueue.unshift(r) : lineQueue.push(r)));
   try { return await fn(); } finally { const next = lineQueue.shift(); if (next) next(); else lineSlots++; }
 }
 // one run at a time per file: a hover that comes while the file is being translated waits for it, then finds its lines cached
 const lineChain = new Map<string, Promise<unknown>>();
 /** One English sentence (or a pseudo-code line) per line. Cached by the line's text, so any slice of the file hits it. Returns text by row index; trivial lines are skipped. */
-export function explainLines(path: string, rows: { t: string; s: string }[], pseudo = false): Promise<Record<number, string>> {
+export function explainLines(path: string, rows: { t: string; s: string }[], pseudo = false, first = false): Promise<Record<number, string>> {
   const ck = (pseudo ? 'p:' : 'e:') + path;
-  const run = (lineChain.get(ck) ?? Promise.resolve()).catch(() => {}).then(() => explainNow(path, rows, pseudo));
+  const run = (lineChain.get(ck) ?? Promise.resolve()).catch(() => {}).then(() => explainNow(path, rows, pseudo, first));
   lineChain.set(ck, run);
   run.finally(() => { if (lineChain.get(ck) === run) lineChain.delete(ck); }).catch(() => {});
   return run;
 }
-async function explainNow(path: string, rows: { t: string; s: string }[], pseudo: boolean): Promise<Record<number, string>> {
+async function explainNow(path: string, rows: { t: string; s: string }[], pseudo: boolean, first = false): Promise<Record<number, string>> {
   cache.lines ??= {};
   const key = (i: number) => sha((pseudo ? 'pseudo\n' : '') + path + '\n' + rows[i].t + rows[i].s.trim());
   // pseudo-code: every line you can hover (unchanged ones too); English: only the changed ones
@@ -207,7 +208,7 @@ ${code}`;
     const json = JSON.parse(/\{[\s\S]*\}/.exec(text)?.[0] ?? '{}');
     for (const i of missing) if (typeof json[i] === 'string' && !/^skip\b/i.test(json[i])) cache.lines![key(i)] = json[i];
     save();
-  })));
+  }, first)));
   return Object.fromEntries(want.filter(i => cache.lines![key(i)]).map(i => [i, cache.lines![key(i)]]));
 }
 

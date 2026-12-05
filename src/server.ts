@@ -10,8 +10,8 @@ import { scanWorktrees, resolveBase, signature, collectDiff, listSource, NOISE, 
 import type { Worktree, DiffFile } from './git.ts';
 import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, layerOf, isCode, isTest } from './analyze.ts';
 import type { FileInfo, Flow, Row, Block, Unit } from './analyze.ts';
-import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat, checkRules, rulesJob, RISKS, CHECK_V, fixFinding, fixJob, writeNotes, notesJob, drawDiagram, diagramJob, diagramDone } from './claude.ts';
-import { checksFor, checks as checksState, rulesOf } from './checks.ts';
+import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat, checkRules, rulesJob, RISKS, CHECK_V, fixFinding, fixJob, writeNotes, notesJob, drawDiagram, diagramJob } from './claude.ts';
+import { checksFor, rulesOf } from './checks.ts';
 import type { CheckRun } from './checks.ts';
 import { buildTasks } from './tasks.ts';
 import { slugOf, listPRs, prInfo, fetchPR, me } from './github.ts';
@@ -235,6 +235,11 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
   return review;
 }
 
+// changes when THIS branch's Claude jobs, checks or diagram change (global counters made every open tab redraw on any job)
+function verOf(key: string, r?: Review) {
+  const st = r ? [r.run.state, r.run.findings.length, r.diagramKey && (cache.diagrams?.[r.diagramKey] ? 1 : diagramJob(r.diagramKey).state), rk(r) && rulesJob(rk(r)!).state, rk(r) && cache.rules?.[rk(r)!]?.length, fixJob(r.model.wt as string).running + (fixJob(r.model.wt as string).last ?? ''), notesJob(r.model.wt as string).state].join() : '';
+  return jobOf(key).version + ':' + st;
+}
 function withClaude(key: string, r: Review) {
   // re-apply cached summaries (they may have arrived after the review was built)
   const m = r.model as { headline?: string; flows: { ai?: string; id: string }[]; units: Record<string, { ai?: string }> };
@@ -247,7 +252,7 @@ function withClaude(key: string, r: Review) {
     + (cache.headlines[r.claudeReq.headlineKey] ? 0 : 1) + (rk(r) && rulesJob(rk(r)!).state === 'idle' ? 1 : 0);
   const checks = { ...(m as unknown as { checks: object }).checks, state: r.run.state, tools: r.run.tools, uses: r.run.uses, findings: r.run.findings.map(f => withCode(r, f)), fixing: fixJob(r.model.wt as string), rules: rk(r) ? cache.rules?.[rk(r)!]?.map(f => withCode(r, f)) : undefined, rulesState: rk(r) ? rulesJob(rk(r)!) : undefined };
   const notesHelp = r.local && !(m as { notes?: unknown }).notes ? { skill: existsSync(join(SKILL_DST, 'SKILL.md')), agent: !!agentSession(r.model.wt as string), job: notesJob(r.model.wt as string) } : undefined;
-  return { ...m, ...d, checks, notesHelp, claude: { ...job, version: job.version * 1000 + checksState.version + diagramDone.version * 1_000_000, enabled: claudeEnabled, missing } };
+  return { ...m, ...d, checks, notesHelp, claude: { ...job, version: verOf(key, r), enabled: claudeEnabled, missing } };
 }
 
 /** a finding plus the code around it (diff rows: 2 before, 2 after, removed lines too), so the list can show where and why */
@@ -268,6 +273,7 @@ const serviceIn = (svc: string[], file: string) => svc.find(d => file.startsWith
 // hover-a-line pseudo-code, ready before you hover: when a branch opens, every changed block of its code files is translated in the background
 // (cached by line text, so the hover only reads the cache). Unchanged code you open is translated when it shows up
 const warmed = new WeakSet<Review>();
+const WARM_MAX = 400, LINES_MAX = 400;
 function warmPseudo(r: Review, wt: string) {
   if (!claudeEnabled || warmed.has(r)) return;
   warmed.add(r);
@@ -276,7 +282,9 @@ function warmPseudo(r: Review, wt: string) {
     const v = fileView(r, wt, d.path);
     if (!v?.rows.length) continue;
     const blocks = v.blocks.filter(b => b.changed && b.code);
-    explainLines(d.path, blocks.length ? blocks.flatMap(b => v.rows.slice(b.from, b.to + 1)) : v.rows, true).catch(() => {});
+    // ponytail: at most WARM_MAX rows a file ahead of time (a 24k-line generated file took 300 calls); the rest is translated when shown
+    const rows = blocks.length ? blocks.flatMap(b => v.rows.slice(b.from, b.to + 1)) : v.rows;
+    explainLines(d.path, rows.slice(0, WARM_MAX), true).catch(() => {});
   }
 }
 function fileView(r: Review, wt: string, path: string, known = false) {
@@ -362,7 +370,7 @@ createServer(async (req, res) => {
       const base = await resolveBase(wt, baseSpec);
       // ui: when app.js/css change, open tabs reload themselves instead of running the old page
       const ui = ['app.js', 'app.css', 'index.html'].map(f => statSync(join(ROOT, 'public', f)).mtimeMs).join();
-      return send(res, 200, { ui, sig: await liveSig(wt, base), claude: { ...jobOf(key), version: jobOf(key).version * 1000 + checksState.version + diagramDone.version * 1_000_000 } });
+      return send(res, 200, { ui, sig: await liveSig(wt, base), claude: { ...jobOf(key), version: verOf(key, reviews.get(key)) } });
     }
     if (url.pathname === '/api/triage') {
       // one line per agent in the sidebar, cheap (no review build): what it touched, tests, notes, its last commit; problems once a review has run
@@ -462,8 +470,9 @@ createServer(async (req, res) => {
       const { path, from, to, pseudo } = JSON.parse(await readBody(req));
       const v = fileView(r, wt, path);
       if (!v) return send(res, 404, { error: 'file not in this change' });
-      const rows = v.rows.slice(from, to + 1);
-      const got = await explainLines(path, rows, !!pseudo);
+      if (pseudo && !isCode(path)) return send(res, 200, { lines: {} }); // README, JSON…: nothing to translate
+      const rows = v.rows.slice(from, Math.min(to, from + LINES_MAX - 1) + 1);
+      const got = await explainLines(path, rows, !!pseudo, true);
       return send(res, 200, { lines: Object.fromEntries(Object.entries(got).map(([i, t]) => [from + Number(i), t])) });
     }
     if (url.pathname === '/api/chat' && req.method === 'POST') {

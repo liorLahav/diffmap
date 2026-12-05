@@ -71,7 +71,7 @@ async function loadReview(quiet) {
     const asked = S.wt + '|' + S.base;
     const r = await api('/api/review', P(), quiet ? { quiet } : undefined);
     if (asked !== S.wt + '|' + S.base) return; // you picked another branch meanwhile: this answer is stale
-    if (S.review?.sig !== r.sig) { S.files.clear(); if (S.sig) S.lastSigChange = Date.now(); }
+    if (S.review?.sig !== r.sig) { S.files.clear(); PSEUDO.clear(); if (S.sig) S.lastSigChange = Date.now(); } // words are by row: another branch or diff has other rows
     S.review = r; S.sig = r.sig; S.cv = r.claude.version;
     if (S.reviewPrompt === undefined) { S.reviewPrompt = ''; api('/api/review-prompt', P()).then(j => { S.reviewPrompt = j.prompt; }).catch(() => {}); }
     if (S.wts.length) renderSide(); // the open change's triage line counts from the loaded review
@@ -93,7 +93,7 @@ async function fileData(path) {
 
 function maybeAutoSummarize() {
   const c = S.review?.claude;
-  if (!S.auto || !c?.enabled || !c.missing || c.state === 'running' || S.autoFired === S.sig) return;
+  if (!S.auto || !c?.enabled || !c.missing || !S.review.files?.length || c.state === 'running' || S.autoFired === S.sig) return;
   if (Date.now() - S.lastSigChange < 15000) return; // wait until Claude Code stops editing for a bit
   S.autoFired = S.sig;
   summarizeNow();
@@ -680,11 +680,12 @@ async function renderFiles(path) {
   if (mine !== S.fileSeq) return;
   body.innerHTML = `<div class="box">${parts.join('')}</div>`;
   // same file again (a fold, a live refresh): stay where you were
-  if (S.lastFile === path && keepPane) $('.fpane').scrollTop = keepPane;
+  const again = S.lastFile === path && keepPane;
+  if (again) $('.fpane').scrollTop = keepPane;
   if (keepList) $('.flist').scrollTop = keepList;
   S.lastFile = path;
   const el = line && [...body.querySelectorAll('.ln')].find(el => el.children[1].textContent === String(line));
-  if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('jumped'); }
+  if (el) { if (!again) el.scrollIntoView({ block: 'center' }); el.classList.add('jumped'); } // a live refresh keeps your scroll, not the jump
 }
 
 let diffEditor;
@@ -871,6 +872,8 @@ async function loadPseudo(code) {
   // at most 2 of these at once: each can wait on Claude for a while, and the browser only keeps 6 requests open per server,
   // so more would hold up everything else (the map, the branch list)
   if (psBusy >= 2) await new Promise(r => psWait.push(r)); else psBusy++;
+  // gone from the screen while it waited (other step, branch, file): give the turn to the next one
+  if (!code.isConnected) { const next = psWait.shift(); if (next) next(); else psBusy--; return; }
   try {
     const { lines } = await api('/api/lines?' + new URLSearchParams(P()), {}, { method: 'POST', body: JSON.stringify({ path, from: Math.min(...is), to: Math.max(...is), pseudo: true }), quiet: true }).finally(() => { const next = psWait.shift(); if (next) next(); else psBusy--; });
     for (const [i, t] of Object.entries(lines)) PSEUDO.set(path + ':' + i, t);
@@ -909,6 +912,7 @@ function popShow(ln) {
 addEventListener('scroll', popHide, true);
 function setWords(on) {
   S.words = on; store.set('words', on); document.body.classList.toggle('words', on); popHide();
+  if (S.hoverLn?.isConnected) setTimeout(() => popShow(S.hoverLn));
   document.querySelectorAll('[data-words]').forEach(b => b.classList.toggle('on', (b.dataset.words === '1') === on));
   document.querySelectorAll('.code[data-ps="done"]').forEach(wordsIn);
 }
@@ -1040,7 +1044,10 @@ document.addEventListener('selectionchange', () => {
     askButton(range.getBoundingClientRect(), async r => openChat(await codeContext(code, lines.length ? '' : sel.toString(), lines.length ? lines : undefined), r));
   }, 200);
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#chat.on')) closeChat(); });
+document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if ($('#chat.on')) closeChat(); else if (S.pick) clearPick(); });
+// the Settings menu closes on Esc or a click outside it
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $('details.settings[open]')?.removeAttribute('open'); });
+document.addEventListener('click', e => { const d = $('details.settings[open]'); if (d && !d.contains(e.target)) d.removeAttribute('open'); });
 
 // ---------- Ctrl/Cmd+click a name: go to where it is defined (its step when the Flow has one) ----------
 // Ctrl+click reads the real name under the pointer: put the hovered line's code back while Ctrl is down
@@ -1281,7 +1288,7 @@ async function drawSystem() {
   // else by name, only for an address that is not a public host: ${BILLING_URL}/x or http://billing:3000/x, never https://api.example.com
   const byName = (n, f) => { const host = /^(?:https?:\/\/)?([^/:\s$`{]+)/.exec(f.target.replace(/^\w+\s+/, ''))?.[1];
     if (host?.includes('.')) return null;
-    const s = svcList.find(s => s !== n.service && new RegExp(`(^|[^a-z])${svcName(s).replace(/[^\w-]/g, '')}([^a-z]|$)`, 'i').test(f.target));
+    const s = (S.review.services ?? svcList).find(s => s !== n.service && new RegExp(`(^|[^a-z])${svcName(s).replace(/[^\w-]/g, '')}([^a-z]|$)`, 'i').test(f.target));
     return s ? { svc: s } : null; };
   // two boxes with the same name (a controller's place and a service's place): add whose it is
   const short = n => human(n.name.split('.').pop()), dup = new Set(shownN.map(short).filter((t, i, a) => a.indexOf(t) !== i));
@@ -1310,7 +1317,10 @@ async function drawSystem() {
         link(`${rk} --> ${k}`, st);
       } else if (f.kind === 'http' && calleeOf(n, f)) {
         const c = calleeOf(n, f);
-        link(`${k} -- "${ML(tech ? f.target : 'calls ' + svcName(c.svc))}" --> ${c.target ? 'R' + nid('r:' + c.target) : svcId(c.svc)}`, st);
+        // a service of this repo with nothing drawn: one box for it, outside the frames
+        let to = c.target ? 'R' + nid('r:' + c.target) : svcId(c.svc);
+        if (!c.target && !svcList.includes(c.svc)) { to = 'S' + nid('svc:' + c.svc); if (!extra.has(to)) extra.set(to, { def: `${to}[["${ML(svcName(c.svc))} service"]]:::outside`, users: new Set() }); }
+        link(`${k} -- "${ML(tech ? f.target : 'calls ' + svcName(c.svc))}" --> ${to}`, st);
       } else if (f.kind === 'db' || f.kind === 'http' || f.kind === 'publish') {
         const dk = 'D' + nid(f.kind + ':' + f.target);
         const said = tech ? f.target : f.kind === 'db' ? human(f.target) + ' data' : f.kind === 'http' ? 'outside: ' + pathOf(f.target).replace(/^\/$/, f.target) : human(f.target);
