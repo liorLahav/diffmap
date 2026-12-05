@@ -450,7 +450,7 @@ a { color: var(--accent); }
 #view > *, .stepv > * { animation-duration: 200ms; animation-timing-function: cubic-bezier(.22, 1, .36, 1); }
 /* hover a line: its pseudo-code in place of the code */
 .ln .src .pseudo { font-family: var(--font-text); font-size: 14px; color: #e9d9a6; }
-.ln:has(.pseudo) { background-color: color-mix(in oklab, #e9d9a6 7%, transparent) !important; }
+body:not(.words) .ln:has(.pseudo) { background-color: color-mix(in oklab, #e9d9a6 7%, transparent) !important; }
 .code.psload .ln:hover .src { opacity: .55; }
 .codebar { align-items: center; }
 .codebar .pshint { margin-right: auto; font-size: 13px; }
@@ -574,3 +574,7 @@ a.svc:focus-visible { outline: 2px solid var(--sv); outline-offset: 2px; }
 .stephead .svc { height: 20px; font-size: 11.5px; margin-right: 6px; }
 #sys .cluster-label .nodeLabel, #sys .cluster-label span { font-size: 11px; font-weight: 700; letter-spacing: .08em; }
 @media (prefers-reduced-motion: reduce) { a.svc { transition: none; } a.svc:hover { transform: none; } }
+/* Code | Words: one switch above the code (and in a file's header) */
+.codehint { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.wordsw { display: inline-flex; gap: 8px; }
+.fhead .wordsw { margin-right: 12px; }

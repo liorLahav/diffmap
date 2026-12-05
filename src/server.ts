@@ -265,6 +265,20 @@ const MANIFEST = /(^|\/)(package\.json|project\.json|go\.mod|pyproject\.toml|set
 const svcs = new WeakMap<Review, Promise<string[]>>();
 const servicesOf = (r: Review, wt: string) => svcs.get(r) ?? (svcs.set(r, treeOf(r, wt).then(t => [...new Set(t.filter(p => MANIFEST.test(p) && p.includes('/') && !NOISE.test(p) && !/(^|\/)(test|tests|fixtures?|examples?)\//.test(p)).map(p => p.slice(0, p.lastIndexOf('/'))))].sort((a, b) => b.length - a.length))), svcs.get(r)!);
 const serviceIn = (svc: string[], file: string) => svc.find(d => file.startsWith(d + '/')) ?? '';
+// hover-a-line pseudo-code, ready before you hover: when a branch opens, every changed block of its code files is translated in the background
+// (cached by line text, so the hover only reads the cache). Unchanged code you open is translated when it shows up
+const warmed = new WeakSet<Review>();
+function warmPseudo(r: Review, wt: string) {
+  if (!claudeEnabled || warmed.has(r)) return;
+  warmed.add(r);
+  for (const d of r.diff.values()) {
+    if (!d.rows || !isCode(d.path) || NOISE.test(d.path) || isTest(d.path)) continue;
+    const v = fileView(r, wt, d.path);
+    if (!v?.rows.length) continue;
+    const blocks = v.blocks.filter(b => b.changed && b.code);
+    explainLines(d.path, blocks.length ? blocks.flatMap(b => v.rows.slice(b.from, b.to + 1)) : v.rows, true).catch(() => {});
+  }
+}
 function fileView(r: Review, wt: string, path: string, known = false) {
   const d = r.diff.get(path);
   let rows = d?.rows;
@@ -372,7 +386,7 @@ createServer(async (req, res) => {
       });
     }
     const r = await buildReview(wt, baseSpec);
-    if (url.pathname === '/api/review') return send(res, 200, { ...withClaude(key, r), services: await servicesOf(r, wt) });
+    if (url.pathname === '/api/review') { warmPseudo(r, wt); return send(res, 200, { ...withClaude(key, r), services: await servicesOf(r, wt) }); }
     if (url.pathname === '/api/file') {
       const p = q.get('path') ?? '';
       const v = fileView(r, wt, p, !r.files.has(p) && !r.diff.has(p) && (await treeOf(r, wt)).includes(p));
@@ -384,7 +398,7 @@ createServer(async (req, res) => {
       // Built twice, now and before the change (the base version of each changed file), so the map can show before, after, and the difference between them
       const focus = q.get('focus') ?? '', up = Math.min(4, Number(q.get('up') ?? 2)), down = Math.min(4, Number(q.get('down') ?? 2));
       const B = beforeGraph(r, wt), A = r.byId;
-      const has = (id: string) => { const u = A.get(id) ?? B.get(id); return !!u && !isTest(u.file); }; // tests are not part of the system
+      const has = (id: string) => { const u = A.get(id) ?? B.get(id); return !!u && !isTest(u.file) && !/.constructor$/.test(u.name); }; // tests and constructors (wiring, not behaviour) are not boxes
       const callers = new Map<string, Set<string>>();
       for (const g of [A, B]) for (const u of g.values()) for (const c of u.calls) (callers.get(c) ?? callers.set(c, new Set()).get(c)!).add(u.id);
       const calls = (id: string) => [...new Set([...(A.get(id)?.calls ?? []), ...(B.get(id)?.calls ?? [])])];

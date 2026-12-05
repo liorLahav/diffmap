@@ -156,15 +156,35 @@ const STE = `Write in ASD-STE100 Simplified Technical English: max 20 words per 
 const sha = (x: string) => createHash('sha1').update(x).digest('hex');
 const trivial = (s: string) => /^\s*[{}()[\];,]*\s*$/.test(s);
 
-/** One English sentence per changed (+/-) line. Returns text by row index; trivial lines are skipped. */
-export async function explainLines(path: string, rows: { t: string; s: string }[], pseudo = false): Promise<Record<number, string>> {
+// line translation is one short call per chunk: at most 3 claude processes at once, the rest wait their turn
+let lineSlots = 3;
+const lineQueue: (() => void)[] = [];
+async function lineSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (lineSlots > 0) lineSlots--; else await new Promise<void>(r => lineQueue.push(r));
+  try { return await fn(); } finally { const next = lineQueue.shift(); if (next) next(); else lineSlots++; }
+}
+// one run at a time per file: a hover that comes while the file is being translated waits for it, then finds its lines cached
+const lineChain = new Map<string, Promise<unknown>>();
+/** One English sentence (or a pseudo-code line) per line. Cached by the line's text, so any slice of the file hits it. Returns text by row index; trivial lines are skipped. */
+export function explainLines(path: string, rows: { t: string; s: string }[], pseudo = false): Promise<Record<number, string>> {
+  const ck = (pseudo ? 'p:' : 'e:') + path;
+  const run = (lineChain.get(ck) ?? Promise.resolve()).catch(() => {}).then(() => explainNow(path, rows, pseudo));
+  lineChain.set(ck, run);
+  run.finally(() => { if (lineChain.get(ck) === run) lineChain.delete(ck); }).catch(() => {});
+  return run;
+}
+async function explainNow(path: string, rows: { t: string; s: string }[], pseudo: boolean): Promise<Record<number, string>> {
   cache.lines ??= {};
   const key = (i: number) => sha((pseudo ? 'pseudo\n' : '') + path + '\n' + rows[i].t + rows[i].s.trim());
   // pseudo-code: every line you can hover (unchanged ones too); English: only the changed ones
   const want = rows.map((_r, i) => i).filter(i => (pseudo || rows[i].t !== ' ') && !trivial(rows[i].s));
-  const missing = want.filter(i => !cache.lines![key(i)]);
-  if (missing.length) {
-    const code = rows.map((r, i) => `${String(i).padStart(3)} ${r.t === ' ' ? ' ' : r.t} ${r.s}`).join('\n');
+  const todo = want.filter(i => !cache.lines![key(i)]);
+  // a big file goes in chunks of 80 lines side by side; each chunk sees 30 lines around it for context
+  const chunks: number[][] = [];
+  for (let k = 0; k < todo.length; k += 80) chunks.push(todo.slice(k, k + 80));
+  await Promise.all(chunks.map(missing => lineSlot(async () => {
+    const lo = Math.max(0, missing[0] - 30), hi = Math.min(rows.length - 1, missing[missing.length - 1] + 30);
+    const code = rows.slice(lo, hi + 1).map((r, j) => `${String(lo + j).padStart(3)} ${r.t === ' ' ? ' ' : r.t} ${r.s}`).join('\n');
     const prompt = pseudo ? `Rewrite each listed line of this code as pseudo-code that a developer who does not know this code reads at a glance.
 Say what the line MEANS here, in plain words and the names of things in this app (gig, worker, squadron), not the syntax or the types.
 Keep the shape: "if … then", "for each …", "return …", "save … to …", "ask … for …". No indentation, only the words.
@@ -180,11 +200,12 @@ Return ONLY JSON: {"<line number>": "sentence", ...} for lines ${missing.join(',
 
 File: ${path}
 ${code}`;
-    const text = await ask(prompt, { model: process.env.DIFFMAP_LINE_MODEL ?? 'haiku' });
+    // no MCP servers, no skills, no user hooks: this call only reads the prompt, and each of those costs start-up time
+    const text = await ask(prompt, { model: process.env.DIFFMAP_LINE_MODEL ?? 'haiku', args: ['--strict-mcp-config', '--disable-slash-commands', '--setting-sources', 'project'] });
     const json = JSON.parse(/\{[\s\S]*\}/.exec(text)?.[0] ?? '{}');
     for (const i of missing) if (typeof json[i] === 'string') cache.lines![key(i)] = json[i];
     save();
-  }
+  })));
   return Object.fromEntries(want.filter(i => cache.lines![key(i)]).map(i => [i, cache.lines![key(i)]]));
 }
 

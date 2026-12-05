@@ -550,7 +550,7 @@ async function renderStep(cur, flat) {
     <div class="usum">${sayMark(u)}${esc(say(u))}</div>
     ${from.length || to.length ? `<div class="nbrs">${from.length ? `<span class="muted">Called by</span> ${from.slice(0, 4).map(x => link(x.id)).join(', ')}` : ''}${from.length && to.length ? ' <span class="arr">·</span> ' : ''}${to.length ? `<span class="muted">Calls</span> ${to.slice(0, 5).map(link).join(', ')}` : ''}</div>` : ''}
     <div id="stepcode"><div class="muted">Loading code…</div></div>
-    <div class="muted codehint">Hover a line to read it as pseudo-code. Ctrl+click a name to go to it.</div>
+    <div class="muted codehint">${wordsSwitch()}<span>Hover a line to flip it between code and words; W switches all. Ctrl+click a name to go to it.</span></div>
     ${risks.length ? `<div class="risks"><b>What can break it</b><ul>${risks.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
     ${cur.si === 0 && p.f?.ai ? `<details class="more pathmore"><summary>What this whole path does</summary><div class="pathsum">${esc(p.f.ai)}</div></details>` : ''}${nav}`;
   const fd = await fileData(u.file).catch(() => null), range = fd?.unitRows[u.id];
@@ -653,7 +653,7 @@ async function renderFiles(path) {
     <div class="flist">${scope}<input id="ffilter" placeholder="Filter files" value="${esc(S.filter)}">${list || `<div class="empty">${files.length || all ? 'No file matches.' : 'No changed files.'}</div>`}</div>
     <div class="fpane">${path ? `
       <div class="fhead"><span class="path">${esc(path)}</span>${meta ? `<span class="s-${meta.status}">${meta.status}</span><span class="muted">+${meta.add} −${meta.del}</span>` : '<span class="st st-unchanged">unchanged</span>'}
-        <span class="spacer"></span>
+        <span class="spacer"></span>${wordsSwitch()}
         ${meta ? `<button class="ghost ${S.fileMode === 'skim' ? 'on' : ''}" data-mode="skim">Skim</button><button class="ghost ${S.fileMode === 'diff' ? 'on' : ''}" data-mode="diff">Full diff</button>` : ''}</div>
       ${inFlow ? `<div class="infl"><a data-step="${inFlow.pi}.${inFlow.si}">See this file in the Flow →</a></div>` : ''}
       <div id="fbody"></div>` : ''}</div></div>`;
@@ -852,23 +852,31 @@ function staticRisks(facts) {
 }
 
 
-// ---------- hover a line: it reads as pseudo-code. Rest on a block ~0.4s and Claude rewrites its lines once (cached) ----------
+// ---------- code in words: every changed line is translated to pseudo-code once, when the branch opens (server, cached by line text).
+// Code mode: hover a line to read it in words. Words mode: every line reads in words; hover a line to see its real code ----------
 const PSEUDO = new Map(); // path:rowIndex -> pseudo-code
+S.words = store.get('words', false);
+document.body.classList.toggle('words', S.words);
 async function loadPseudo(code) {
   if (code.dataset.ps) return;
+  const path = code.dataset.path, lns = [...code.querySelectorAll('.ln[data-i]')], is = lns.map(l => +l.dataset.i);
+  // already here from another view of the same lines: no request
+  if (lns.some(l => PSEUDO.has(path + ':' + l.dataset.i))) { code.dataset.ps = 'done'; return wordsIn(code); }
   code.dataset.ps = 'loading'; code.classList.add('psload');
-  const path = code.dataset.path, is = [...code.querySelectorAll('.ln[data-i]')].map(l => +l.dataset.i);
   try {
-    const { lines } = await api('/api/lines?' + new URLSearchParams(P()), {}, { method: 'POST', body: JSON.stringify({ path, from: Math.min(...is), to: Math.max(...is), pseudo: true }) });
+    const { lines } = await api('/api/lines?' + new URLSearchParams(P()), {}, { method: 'POST', body: JSON.stringify({ path, from: Math.min(...is), to: Math.max(...is), pseudo: true }), quiet: true });
     for (const [i, t] of Object.entries(lines)) PSEUDO.set(path + ':' + i, t);
     code.dataset.ps = 'done';
   } catch (e) { code.dataset.ps = 'error'; code.title = 'Pseudo-code failed: ' + e.message; }
   code.classList.remove('psload');
-  if (S.hoverLn?.closest('.code') === code) showPseudo(S.hoverLn);
+  wordsIn(code);
 }
+// what a line shows: words when (Words mode) xor (the pointer is on it)
+const wantWords = ln => S.words !== (ln === S.hoverLn);
+function wordsIn(code) { code.querySelectorAll('.ln[data-i]').forEach(ln => (wantWords(ln) ? showPseudo(ln) : hidePseudo(ln))); }
 function showPseudo(ln) {
   const code = ln.closest('.code'), t = PSEUDO.get(code.dataset.path + ':' + ln.dataset.i), src = ln.querySelector('.src');
-  if (!t || !src || src.dataset.code != null || document.body.classList.contains('ctrl')) return;
+  if (!t || !src || src.dataset.code != null || (ln === S.hoverLn && document.body.classList.contains('ctrl'))) return;
   src.dataset.code = src.innerHTML;
   const indent = /^\s*/.exec(src.textContent)[0];
   src.innerHTML = `${indent}<span class="pseudo">${esc(t)}</span>`;
@@ -877,15 +885,26 @@ function hidePseudo(ln) {
   const src = ln?.querySelector('.src');
   if (src?.dataset.code != null) { src.innerHTML = src.dataset.code; delete src.dataset.code; }
 }
+function setWords(on) {
+  S.words = on; store.set('words', on); document.body.classList.toggle('words', on);
+  document.querySelectorAll('[data-words]').forEach(b => b.classList.toggle('on', (b.dataset.words === '1') === on));
+  document.querySelectorAll('.code[data-ps="done"]').forEach(wordsIn);
+}
+const wordsSwitch = () => `<span class="seg wordsw"><button class="ghost${S.words ? '' : ' on'}" data-words="0" title="Show the code (W)">Code</button><button class="ghost${S.words ? ' on' : ''}" data-words="1" title="Show every line in plain words (W)">Words</button></span>`;
+document.addEventListener('click', e => { const b = e.target.closest('[data-words]'); if (b) setWords(b.dataset.words === '1'); });
+addEventListener('keydown', e => { if ((e.key === 'w' || e.key === 'W') && !e.ctrlKey && !e.metaKey && !e.altKey && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) && !document.activeElement?.isContentEditable) setWords(!S.words); });
+// code gets its words as soon as it is drawn, not on the first hover (changed code is cached already, so this is quick)
+new MutationObserver(() => { if (S.review?.claude?.enabled === false) return; document.querySelectorAll('.code[data-path]:not([data-path=""]):not([data-ps])').forEach(loadPseudo); })
+  .observe(document.body, { childList: true, subtree: true });
 document.addEventListener('mouseover', e => {
   const ln = e.target.closest?.('.code .ln[data-i]');
   if (ln === S.hoverLn) return;
-  hidePseudo(S.hoverLn); S.hoverLn = ln;
-  clearTimeout(S.psT);
+  const prev = S.hoverLn; S.hoverLn = ln;
+  if (prev) (wantWords(prev) ? showPseudo : hidePseudo)(prev);
   if (!ln || !getSelection().isCollapsed) return;
   const code = ln.closest('.code');
-  if (code.dataset.ps === 'done') showPseudo(ln);
-  else if (!code.dataset.ps && S.review?.claude?.enabled) S.psT = setTimeout(() => loadPseudo(code), 400);
+  if (code.dataset.ps === 'done') (wantWords(ln) ? showPseudo : hidePseudo)(ln);
+  else if (!code.dataset.ps && S.review?.claude?.enabled) loadPseudo(code);
 });
 
 // ---------- chat with Claude about a piece of code ----------
@@ -1165,7 +1184,7 @@ const splitTop = s => { const out = []; let d = 0, cur = ''; for (const c of s) 
 const fieldsOf = t => { t = t.trim(); return /^\{[\s\S]*\}$/.test(t) ? splitTop(t.slice(1, -1)).map(x => x.split(/[?:=]/)[0].trim()).filter(Boolean) : null; };
 function io(sig) {
   if (!sig) return null;
-  const s = sig.replace(/@\w+\((?:[^()]|\([^()]*\))*\)\s*/g, '').replace(/\s+/g, ' '), i = s.indexOf('(');
+  const s = sig.replace(/@\w+\((?:[^()]|\([^()]*\))*\)\s*/g, '').replace(/\b(private|public|protected|readonly|override)\s+/g, '').replace(/\s+/g, ' '), i = s.indexOf('(');
   if (i < 0) return null;
   let d = 0, j = i; for (; j < s.length; j++) { if (s[j] === '(') d++; else if (s[j] === ')' && !--d) break; }
   const gets = splitTop(s.slice(i + 1, j)).map(p => { const c = p.search(/[?]?:(?![^{]*\})/), name = (c < 0 ? p : p.slice(0, c)).replace(/=.*$/, '').replace(/^\.\.\./, '').trim(), fd = fieldsOf(name) ?? fieldsOf(c < 0 ? '' : p.slice(c).replace(/^\??:/, ''));
