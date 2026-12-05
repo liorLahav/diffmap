@@ -243,6 +243,9 @@ async function route(keepScroll) {
   const scroll = keepScroll && raw === lastRoute ? view.scrollTop : 0;
   const ae = document.activeElement, focus = ae && ae !== document.body ? { id: ae.id, a: ae.selectionStart, b: ae.selectionEnd } : null;
   lastRoute = raw;
+  // left the page the hidden findings were hidden on: they show again
+  const here = S.wt + '|' + (h.startsWith('#/todo') ? 'todo' : h.startsWith('#/files') ? 'files' : 'flow'); // a step is still the Flow page
+  if (HIDDEN.at !== here) HIDDEN = { at: here, keys: new Set() };
   renderTop();
   view.classList.remove('flowv');
   if (h.startsWith('#/files/')) await renderFiles(h.slice(8));
@@ -766,18 +769,20 @@ const FIXES = []; // ponytail: findings by index for the buttons; grows per rend
 const fixState = new Map(); // finding key -> 'running' | answer
 const fkey = f => `${f.tool}|${f.rule}|${f.path}|${f.text ?? f.line}`;
 const rkey = f => `${f.tool}|${f.rule}`;
-// Ignore: never show it on this branch (saved). Hide: put it away for now; it is back when this tab closes, or with "show them"
+// Ignore: never show it on this branch (saved). Hide: put it away while you are on this page; leave it (another tab, page or branch)
+// and come back, and it shows again. "show them" brings them back sooner
 const ignoredOnly = () => new Set(store.get('ign:' + S.wt, []));
-const hiddenNow = () => { try { return new Set(JSON.parse(sessionStorage.getItem('hide:' + S.wt) || '[]')); } catch { return new Set(); } };
+let HIDDEN = { at: '', keys: new Set() }; // the page (branch + route) the hidden ones belong to
+const hiddenNow = () => HIDDEN.keys;
 const ignored = () => new Set([...ignoredOnly(), ...hiddenNow()]);
 const isIgnored = (f, ign = ignored()) => ign.has(fkey(f)) || ign.has(rkey(f));
 function ignore(k) { const s = ignoredOnly(); s.add(k); store.set('ign:' + S.wt, [...s]); route(true); }
-function hide(k) { const s = hiddenNow(); s.add(k); try { sessionStorage.setItem('hide:' + S.wt, JSON.stringify([...s])); } catch { /* private window: hidden until reload */ } route(true); }
-function unhide() { try { sessionStorage.removeItem('hide:' + S.wt); } catch { /* nothing kept */ } route(true); }
+function hide(k) { HIDDEN.keys.add(k); route(true); }
+function unhide() { HIDDEN.keys.clear(); route(true); }
 // Fix: Claude works out the change and shows it; nothing is written until you press Apply
 function fixBtn(f) {
   const i = FIXES.push(f) - 1;
-  const put = `<button class="ghost fixbtn" data-hide="${i}" title="Put it away for now. It comes back when you close this tab, or with &quot;show them&quot; in To do.">Hide</button><button class="ghost fixbtn" data-ignore="${i}" title="Never show it on this branch: old code you will not change.">Ignore</button>`;
+  const put = `<button class="ghost fixbtn" data-hide="${i}" title="Put it away while you are on this page. Leave the page and come back, and it shows again.">Hide</button><button class="ghost fixbtn" data-ignore="${i}" title="Never show it on this branch: old code you will not change.">Ignore</button>`;
   if (!S.review?.checks?.canFix) return put;
   const st = fixState.get(fkey(f));
   if (st === 'running') return '<span class="fixst">Claude is working out a fix…</span>';
