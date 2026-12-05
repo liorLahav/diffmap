@@ -549,7 +549,7 @@ async function renderStep(cur, flat) {
   const taskRisks = cur.si === 0 && p.task && ps.findIndex(x => x.task === p.task) === cur.pi ? p.task.risks ?? [] : [];
   const risks = cur.si === 0 && p.f ? [...new Set([...taskRisks, p.f.risk, ...staticRisks(p.f.facts)].filter(Boolean))] : [];
   $('#stepv').innerHTML = `
-    <div class="stephead"><h2>${esc(u.name)}</h2><span class="st st-${u.change ?? 'unchanged'}">${u.change ?? 'unchanged'}</span>${svcOf(u.file) ? svcChip(svcOf(u.file)) : ''}<a class="loc" data-file="${esc(u.file)}" data-line="${u.start}">${esc(u.file)}:${u.start}</a></div>
+    <div class="stephead"><h2>${esc(u.name)}</h2><span class="st st-${u.change ?? 'unchanged'}">${u.change ?? 'unchanged'}</span>${svcOf(u.file) ? svcChip(svcOf(u.file)) : ''}<a class="loc" data-file="${esc(u.file)}" data-line="${u.at ?? u.start}">${esc(u.file)}:${u.at ?? u.start}</a></div>
     <div class="usum">${sayMark(u)}${esc(say(u))}</div>
     ${from.length || to.length ? `<div class="nbrs">${from.length ? `<span class="muted">Called by</span> ${from.slice(0, 4).map(x => link(x.id)).join(', ')}` : ''}${from.length && to.length ? ' <span class="arr">·</span> ' : ''}${to.length ? `<span class="muted">Calls</span> ${to.slice(0, 5).map(link).join(', ')}` : ''}</div>` : ''}
     <div id="stepcode"><div class="muted">Loading code…</div></div>

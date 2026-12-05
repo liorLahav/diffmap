@@ -196,3 +196,10 @@ test('layerOf: schema, DTOs, routes, services, DB, jobs', async () => {
   ];
   for (const [p, want] of cases) assert.equal(layerOf(p), want, p);
 });
+
+test('unit.at is the declaration line, after its JSDoc', () => {
+  const f = parseFile('x.ts', `import { a } from 'a';\n\n/**\n * Adds two.\n */\nexport function add(x: number, y: number) {\n  return x + y;\n}\n`);
+  const u = f.units.find(u => u.name === 'add')!;
+  assert.equal(u.start, 3);
+  assert.equal(u.at, 6);
+});

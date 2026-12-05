@@ -9,7 +9,7 @@ export interface Fact { kind: FactKind; target: string; op?: string; line: numbe
 export type UnitKind = 'function' | 'method' | 'class' | 'type' | 'imports' | 'other';
 export interface RawCall { self?: string; prop?: string; ident?: string; method?: string }
 export interface Unit {
-  id: string; file: string; name: string; kind: UnitKind; start: number; end: number; classEnd?: number;
+  id: string; file: string; name: string; kind: UnitKind; start: number; end: number; classEnd?: number; at?: number;
   sig: string; doc: string; facts: Fact[]; raw: RawCall[]; calls: string[];
   branching: boolean; boiler: boolean; className?: string; hash: string;
   change?: 'added' | 'changed'; core?: boolean;
@@ -124,6 +124,7 @@ function docOf(node: Node): string {
 function addNode(info: FileInfo, node: Node, name: string, kind: UnitKind, cls?: string): Unit {
   const u = mk(info, name, kind, node.getStartLineNumber(true), node.getEndLineNumber(), sigOf(node));
   u.className = cls;
+  u.at = node.getStartLineNumber(); // the declaration itself; start includes its JSDoc
   u.doc = docOf(node);
   u.hash = sha1(node.getText());
   scan(node, u, cls ? info.classes.get(cls) : undefined, info.isMigration);

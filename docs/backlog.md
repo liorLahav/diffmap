@@ -131,10 +131,6 @@ Cut: embeddings, ML clustering, a graph database. Call graph + names + one Claud
 - Done: every DB read/write a function does shows as a data box. Some ORM calls (custom repositories, query builders across files) are missed by the analyzer's DB facts.
 - Size: M.
 
-### 22. System map: file:line points at the function, not its doc comment (from QA)
-- Done: the Technical label and "open its file →" land on the function's first line, not the JSDoc above it.
-- Size: S.
-
 ### 23. System map: nested services (from QA)
 - Done: a service inside another (`services/users/plugins/audit`) draws inside its parent's frame, not as a sibling. Check first whether siblings read better.
 - Size: S.
