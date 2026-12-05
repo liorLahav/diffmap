@@ -120,7 +120,7 @@ details.more > summary { cursor: pointer; color: var(--muted); margin: 14px 0 8p
 /* colour by meaning: a bar, a tint and a tag on lines that touch the DB, queues, outside services, or fail */
 .ln.fxl { box-shadow: inset 3px 0 0 var(--fxc); background-image: linear-gradient(90deg, color-mix(in srgb, var(--fxc) 14%, transparent), transparent 70%); }
 .ln.fxl .src { font-weight: 600; }
-.fxtag { margin-left: auto; position: sticky; right: 0; padding: 0 8px; font: 11px/19px 'Segoe UI', system-ui, sans-serif; color: var(--fxc); background: var(--bg); border-left: 1px solid color-mix(in srgb, var(--fxc) 40%, transparent); }
+.fxtag { margin-left: auto; padding: 0 8px; font: 11px/19px 'Segoe UI', system-ui, sans-serif; color: var(--fxc); background: var(--bg); border-left: 1px solid color-mix(in srgb, var(--fxc) 40%, transparent); }
 .fx-db { --fxc: #e5c07b; } .fx-async { --fxc: #e06cc0; } .fx-http { --fxc: #4ec9b0; } .fx-route { --fxc: #4fc1ff; } .fx-migration { --fxc: #f48771; } .fx-guard { --fxc: #ff8a3d; } .fx-logic { --fxc: #9cdcfe; }
 .cut { color: #6e7681; background: #2e2d26; border-radius: 3px; padding: 0 2px; margin: 0 1px; cursor: pointer; font-weight: 400; }
 .cut:hover { color: var(--bright); background: #3e3c34; }
@@ -191,7 +191,7 @@ details.more > summary { cursor: pointer; color: var(--muted); margin: 14px 0 8p
 .ln.haslint .src { text-decoration: underline wavy #f14c4c80; text-underline-offset: 4px; }
 .linttag { display: inline-block; padding: 0 6px; margin-left: 6px; border-radius: 3px; font: 11px/17px 'Segoe UI', system-ui, sans-serif; color: #f48771; background: #3a1f1f; white-space: nowrap; }
 .linttag.rules { color: #d7ba7d; background: #3a3020; }
-.ln .linttag { margin-left: auto; position: sticky; right: 0; }
+.ln .linttag { margin-left: auto; } /* never sticky: it covered the changed code on long lines; the message row below says it all */
 .ln .linttag + .fxtag { margin-left: 0; }
 .en.lintmsg { background: #2a1d1d; border-left-color: #f14c4c; color: #e8c4c0; flex-direction: column; gap: 2px; }
 .en.lintmsg div { display: flex; gap: 8px; }
@@ -275,6 +275,7 @@ details.settings .menu #base { flex: 1; width: auto; }
 .paths { position: sticky; top: 0; max-height: calc(100vh - 120px); overflow: auto; display: grid; gap: 14px; padding-right: 4px; }
 .path { display: grid; gap: 1px; }
 .ptitle { display: flex; align-items: baseline; gap: 8px; padding: 0 8px 4px; min-width: 0; }
+.ptitle[data-step] { cursor: pointer; } .ptitle[data-step]:hover .pname { text-decoration: underline; }
 .pk { flex: none; font-size: 10.5px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; color: var(--logic); }
 .pk.k-route { color: var(--route); } .pk.k-async { color: var(--async); } .pk.k-schema, .pk.k-migration { color: var(--mig); }
 .path.affected .pk { color: var(--muted); }
@@ -285,9 +286,9 @@ details.settings .menu #base { flex: 1; width: auto; }
 .step.on { background: #04395e; color: #fbfaf7; box-shadow: inset 2px 0 0 var(--accent); }
 .step.same { opacity: .55; }
 .step .sn { flex: none; width: 12px; text-align: center; color: var(--muted); font-size: 11px; }
-.step .sname { font: 12.5px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step .sname { flex: 0 1 auto; min-width: 9ch; font: 12.5px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step .pb { flex: none; min-width: 17px; padding: 0 5px; border-radius: 9px; background: #5a1d1d; color: #ffb4a9; font-size: 11px; line-height: 17px; text-align: center; }
-.step .sfx { flex: none; font: 10.5px var(--mono); padding: 0 5px; border-radius: 3px; border: 1px solid; white-space: nowrap; }
+.step .sfx { flex: 0 1 auto; min-width: 0; max-width: 26ch; overflow: hidden; text-overflow: ellipsis; font: 10.5px var(--mono); padding: 0 5px; border-radius: 3px; border: 1px solid; white-space: nowrap; }
 .step .sfx:first-of-type { margin-left: auto; }
 .restf { display: block; padding: 6px 8px; font-size: 12.5px; color: var(--muted); }
 .stepv { min-width: 0; }

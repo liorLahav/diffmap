@@ -265,7 +265,7 @@ function fallbackHeadline(r) {
 
 // layers: what part of the stack a file is, in reading order (data first)
 const LAYER = { schema: ['Schema & data models', 'schema'], migrations: ['Migrations', 'migration'], dto: ['DTOs & types', 'DTO'], routes: ['Routes / API', 'route'],
-  services: ['Services', 'service'], db: ['DB access', 'DB'], jobs: ['Jobs & events', 'job'], logic: ['Other logic', 'logic'], wiring: ['Wiring (modules, setup)', 'wiring'],
+  services: ['Logic', 'logic'], db: ['DB access', 'DB'], jobs: ['Jobs & events', 'job'], logic: ['Other logic', 'logic'], wiring: ['Wiring (modules, setup)', 'wiring'],
   config: ['Config', 'config'], tests: ['Tests', 'test'], docs: ['Docs', 'doc'], other: ['Other', 'other'], generated: ['Generated / lock files', 'generated'] };
 const layerOfPath = p => S.review.files.find(f => f.path === p)?.layer ?? 'other';
 /** [layer, items][] in layer order; key(item) gives the item's file path */
@@ -498,7 +498,7 @@ async function renderFlowPage(key) {
   const inPaths = new Set(flat.map(x => U(x.id)?.file));
   const rest = r.files.filter(f => !inPaths.has(f.path) && f.layer !== 'generated');
   const pathHtml = (p, pi) => `<div class="path${p.affected ? ' affected' : ''}">
-    <div class="ptitle"><span class="pk k-${p.kind}">${esc(p.affected ? 'unchanged, runs new code' : PKIND[p.kind])}</span><span class="pname">${esc(p.title)}</span>${p.file ? `<span class="pfile">${esc(p.file)}</span>` : ''}</div>
+    <div class="ptitle" data-step="${pi}.0" title="Read this path from its first step"><span class="pk k-${p.kind}">${esc(p.affected ? 'unchanged, runs new code' : PKIND[p.kind])}</span><span class="pname">${esc(p.title)}</span>${p.file ? `<span class="pfile">${esc(p.file)}</span>` : ''}</div>
     ${p.steps.map((s, si) => { const u = U(s.id), n = problemsIn(u, ign), on = cur && cur.pi === pi && cur.si === si;
       if (s.ref) { const x = flat.find(y => y.id === s.id); return `<a class="step ref" ${x ? `data-step="${x.pi}.${x.si}"` : ''} style="--d:${Math.min(s.d, 6)}" title="Read on an earlier path"><span class="sn">↳</span><span class="sname">${esc(u.name.split('.').pop())}</span><span class="muted">see above</span></a>`; }
       return `<a class="step${on ? ' on' : ''}${u.change ? '' : ' same'}" data-step="${pi}.${si}" style="--d:${Math.min(s.d, 6)}"><span class="sn">${s.d ? '↳' : '●'}</span><span class="sname" title="${esc(u.name)} · ${esc(u.file)}">${u.name.includes('.') ? `<span class="cls">${esc(u.name.slice(0, u.name.lastIndexOf('.') + 1))}</span>` : ''}${esc(u.name.split('.').pop())}</span>${n ? `<span class="pb" title="${n} problem${n > 1 ? 's' : ''} to look at">${n}</span>` : ''}${uniqFacts(u.facts.filter(x => x.kind !== 'route' && x.kind !== 'trigger')).slice(0, 2).map(x => `<span class="sfx c-${x.kind}">${esc(factText(x))}</span>`).join('')}</a>`; }).join('')}</div>`;
@@ -509,13 +509,13 @@ async function renderFlowPage(key) {
   const keep = ['.paths', '#dgm', '#sys', '#stepv'].map(q => [q, $(q)?.scrollTop, $(q)?.scrollLeft]);
   $('#view').innerHTML = `${about(r)}
     <div class="fp show-${left}"><section class="lpane">
-      <div class="ltabs"><button class="ghost${left === 'map' ? ' on' : ''}" data-left="map">${diagramOf(r)?.kind === 'fix' ? 'What was wrong, and the fix' : 'How it works'}</button><button class="ghost${left === 'steps' ? ' on' : ''}" data-left="steps">Every step (${flat.length})</button><button class="ghost${left === 'sys' ? ' on' : ''}" data-left="sys" title="The whole system around this change: who calls it, what it calls, what data it touches">System</button></div>
+      <div class="ltabs"><button class="ghost${left === 'map' ? ' on' : ''}" data-left="map">How it works</button><button class="ghost${left === 'steps' ? ' on' : ''}" data-left="steps">Every step (${flat.length})</button><button class="ghost${left === 'sys' ? ' on' : ''}" data-left="sys" title="The whole system around this change: who calls it, what it calls, what data it touches">System</button></div>
       <div class="lbody lmap">${diagramHtml(r)}</div>
       <div class="lbody lsys"><div class="systool" id="systool"></div><div id="sys" class="diagram"></div></div>
       <nav class="lbody paths">
-      ${main.length ? '' : '<div class="muted">No functions changed. See Files.</div>'}
+      ${main.length ? '' : aff.length ? '<div class="muted">No new entry points. The changed code runs from these existing ones:</div>' : '<div class="muted">No functions changed. See Files.</div>'}
       ${ps.map((p, pi) => p.affected ? '' : (p.task && p.task !== ps[pi - 1]?.task ? `<div class="taskh"><b>${esc(p.task.title)}</b>${p.task.why ? `<span class="muted">${esc(p.task.why)}</span>` : ''}</div>` : '') + pathHtml(p, pi)).join('')}
-      ${aff.length ? `<details class="more affd"${(cur && ps[cur.pi].affected) || S.affOpen ? ' open' : ''}><summary>${aff.length} old entry point${aff.length > 1 ? 's' : ''} that now run changed code</summary>${ps.map((p, pi) => p.affected ? pathHtml(p, pi) : '').join('')}</details>` : ''}
+      ${aff.length ? `<details class="more affd"${(cur && ps[cur.pi].affected) || S.affOpen || !main.length ? ' open' : ''}><summary>${aff.length} old entry point${aff.length > 1 ? 's' : ''} that now run changed code</summary>${ps.map((p, pi) => p.affected ? pathHtml(p, pi) : '').join('')}</details>` : ''}
       ${rest.length ? `<a class="restf" href="#/files/">+ ${rest.length} other changed file${rest.length > 1 ? 's' : ''} (no functions: ${esc([...new Set(rest.map(f => (LAYER[f.layer] ?? LAYER.other)[1]))].join(', '))})</a>` : ''}
     </nav></section><section class="stepv" id="stepv"></section></div>`;
   $('#view').classList.add('flowv');
@@ -1044,9 +1044,9 @@ document.addEventListener('selectionchange', () => {
     askButton(range.getBoundingClientRect(), async r => openChat(await codeContext(code, lines.length ? '' : sel.toString(), lines.length ? lines : undefined), r));
   }, 200);
 });
-document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if ($('#chat.on')) closeChat(); else if (S.pick) clearPick(); });
+// Esc closes only the top thing: the Settings menu, else the chat, else the picked lines
+document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; const st = $('details.settings[open]'); if (st) st.removeAttribute('open'); else if ($('#chat.on')) closeChat(); else if (S.pick) clearPick(); });
 // the Settings menu closes on Esc or a click outside it
-document.addEventListener('keydown', e => { if (e.key === 'Escape') $('details.settings[open]')?.removeAttribute('open'); });
 document.addEventListener('click', e => { const d = $('details.settings[open]'); if (d && !d.contains(e.target)) d.removeAttribute('open'); });
 
 // ---------- Ctrl/Cmd+click a name: go to where it is defined (its step when the Flow has one) ----------
