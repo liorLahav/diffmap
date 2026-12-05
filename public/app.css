@@ -594,3 +594,6 @@ a.svc:focus-visible { outline: 2px solid var(--sv); outline-offset: 2px; }
 .stepmeta { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
 .stepmeta .sfx { font: 11.5px var(--mono); padding: 1px 6px; border-radius: 3px; border: 1px solid; white-space: nowrap; }
 .svch { margin: 14px 0 4px; }
+#sideq { margin: 0 10px 6px; padding: 6px 9px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: 13px; }
+#sideq:focus { outline: none; border-color: var(--accent); }
+#wts [hidden] { display: none !important; }
