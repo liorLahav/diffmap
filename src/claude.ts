@@ -49,10 +49,19 @@ function ask(prompt: string, o: { cwd?: string; model?: string; args?: string[];
   // one-shot calls save no chat: it would land in the branch folder's chat list and hide the agent's own chat
   return askFull(prompt, { ...o, args: ['--no-session-persistence', ...(o.args ?? [])] }).then(r => r.result);
 }
+// a bare call, for prompts that hold everything Claude needs: a short system prompt of our own and no tools, MCP servers,
+// skills, hooks or user settings. Claude Code's own system prompt and tool list cost ~40k tokens (and start-up time) a call
+const SYS = 'You explain code changes to developers who did not write them. Follow the instructions in the message exactly and answer in the format it asks for.';
+const bare = (system: string) => ['--system-prompt', system, '--tools', '', '--strict-mcp-config', '--disable-slash-commands', '--setting-sources', 'project'];
+// calls that read the repo load only the tools they use (Read/Grep/Glob, +Edit to fix), and not the user's MCP servers and skills:
+// the full tool list is most of Claude Code's ~40k start-up tokens (an Ask Claude question measured 47.6k -> 13.8k)
+const LEAN = ['--strict-mcp-config', '--disable-slash-commands', '--tools', 'Read,Grep,Glob'];
 function askFull(prompt: string, o: { cwd?: string; model?: string; args?: string[]; env?: Record<string, string> } = {}): Promise<{ result: string; session?: string }> {
   return new Promise((res, rej) => {
     // default cwd=tmp so the repo's CLAUDE.md/hooks don't load; prompt via stdin (no arg-length limits)
-    const p = spawn('claude', ['-p', '--output-format', 'json', '--model', o.model ?? MODEL, ...(o.args ?? [])], { cwd: o.cwd ?? tmpdir(), env: o.env && { ...process.env, ...o.env }, shell: process.platform === 'win32', windowsHide: true });
+    // Windows runs claude through a shell, which would split an argument at its spaces and drop an empty one: quote those
+    const q = (a: string) => process.platform === 'win32' && (!a || /\s/.test(a)) ? `"${a}"` : a;
+    const p = spawn('claude', ['-p', '--output-format', 'json', '--model', o.model ?? MODEL, ...(o.args ?? [])].map(q), { cwd: o.cwd ?? tmpdir(), env: o.env && { ...process.env, ...o.env }, shell: process.platform === 'win32', windowsHide: true });
     let out = '', err = '';
     p.stdout.on('data', d => (out += d));
     p.stderr.on('data', d => (err += d));
@@ -110,7 +119,7 @@ export function summarize(jobKey: string, req: Request) {
   const flowText = flows.map(f => `- ${f.key}: ${f.title} :: ${f.path}`).join('\n');
   const prompt = `${PROMPT}\n## Entry points (key: title :: call path)\n${flowText || '(none)'}\n\n## Units\n${unitText || '(none)'}\n${needHeadline ? '' : '\n(headline not needed, return "")'}`;
   jobs.set(jobKey, { state: 'running', version: job.version });
-  ask(prompt).then(text => {
+  ask(prompt, { args: bare(SYS) }).then(text => {
     const json = JSON.parse(/\{[\s\S]*\}/.exec(text)?.[0] ?? '{}');
     for (const [k, v] of Object.entries(json.units ?? {})) if (typeof v === 'string') cache.units[k] = v;
     for (const [k, v] of Object.entries(json.flows ?? {})) if (typeof v === 'string') cache.flows[k] = v;
@@ -150,7 +159,7 @@ Return ONLY JSON, no prose:
 
 The change ("+" added, "-" removed, " " unchanged). Each unit starts with "### <unit id>":
 ${code}`;
-  ask(prompt).then(text => {
+  ask(prompt, { args: bare(SYS) }).then(text => {
     const j = JSON.parse(/\{[\s\S]*\}/.exec(text)?.[0] ?? '{}');
     const str = (x: unknown) => typeof x === 'string' ? x : '';
     const nodes = (Array.isArray(j.nodes) ? j.nodes : []).filter((n: { id?: unknown }) => typeof n?.id === 'string').slice(0, 30)
@@ -178,15 +187,12 @@ async function lineSlot<T>(fn: () => Promise<T>, first = false): Promise<T> {
   if (lineSlots > 0) lineSlots--; else await new Promise<void>(r => (first ? lineQueue.unshift(r) : lineQueue.push(r)));
   try { return await fn(); } finally { const next = lineQueue.shift(); if (next) next(); else lineSlots++; }
 }
-// one run at a time per file: a hover that comes while the file is being translated waits for it, then finds its lines cached
-const lineChain = new Map<string, Promise<unknown>>();
+// lines Claude is translating right now, by cache key: a second ask for them waits for that answer instead of asking again.
+// Only lines whose chunk has started are here, so lines you are looking at never wait behind the queued background warm-up
+const inflight = new Map<string, Promise<unknown>>();
 /** One English sentence (or a pseudo-code line) per line. Cached by the line's text, so any slice of the file hits it. Returns text by row index; trivial lines are skipped. */
 export function explainLines(path: string, rows: { t: string; s: string }[], pseudo = false, first = false): Promise<Record<number, string>> {
-  const ck = (pseudo ? 'p:' : 'e:') + path;
-  const run = (lineChain.get(ck) ?? Promise.resolve()).catch(() => {}).then(() => explainNow(path, rows, pseudo, first));
-  lineChain.set(ck, run);
-  run.finally(() => { if (lineChain.get(ck) === run) lineChain.delete(ck); }).catch(() => {});
-  return run;
+  return explainNow(path, rows, pseudo, first);
 }
 async function explainNow(path: string, rows: { t: string; s: string }[], pseudo: boolean, first = false): Promise<Record<number, string>> {
   cache.lines ??= {};
@@ -200,7 +206,23 @@ async function explainNow(path: string, rows: { t: string; s: string }[], pseudo
   // a big file goes in chunks of 80 lines side by side; each chunk sees 30 lines around it for context
   const chunks: number[][] = [];
   for (let k = 0; k < todo.length; k += 80) chunks.push(todo.slice(k, k + 80));
-  await Promise.all(chunks.map(missing => lineSlot(async () => {
+  const runs = await Promise.allSettled(chunks.map(chunk => lineSlot(async () => {
+    // done or started elsewhere while this chunk waited for its turn: only the rest is asked
+    const missing = chunk.filter(i => !cache.lines![key(i)] && !inflight.has(key(i)));
+    if (!missing.length) return;
+    const job = translate(missing);
+    for (const i of missing) inflight.set(key(i), job);
+    try { await job; } finally { for (const i of missing) if (inflight.get(key(i)) === job) inflight.delete(key(i)); }
+  }, first)));
+  // lines another run was translating when this one came: wait for its answer
+  await Promise.allSettled([...new Set(want.map(i => inflight.get(key(i))).filter(Boolean))]);
+  const out = Object.fromEntries(want.filter(i => cache.lines![key(i)]).map(i => [i, cache.lines![key(i)]]));
+  // say why nothing came, instead of an empty answer the screen cannot tell from "still working"
+  const failed = runs.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failed && !Object.keys(out).length) throw failed.reason;
+  return out;
+
+  async function translate(missing: number[]) {
     const lo = Math.max(0, missing[0] - 30), hi = Math.min(rows.length - 1, missing[missing.length - 1] + 30);
     const code = rows.slice(lo, hi + 1).map((r, j) => `${String(lo + j).padStart(3)} ${r.t === ' ' ? ' ' : r.t} ${r.s}`).join('\n');
     const prompt = pseudo ? `Rewrite each listed line of this code as pseudo-code that a developer who does not know this code reads at a glance.
@@ -218,15 +240,15 @@ Return ONLY JSON: {"<line number>": "sentence", ...} for lines ${missing.join(',
 
 File: ${path}
 ${code}`;
-    // no MCP servers, no skills, no user hooks: this call only reads the prompt, and each of those costs start-up time
-    const text = await ask(prompt, { model: process.env.DIFFMAP_LINE_MODEL ?? 'haiku', args: ['--strict-mcp-config', '--disable-slash-commands', '--setting-sources', 'project'],
+    const text = await ask(prompt, { model: process.env.DIFFMAP_LINE_MODEL ?? 'haiku', args: bare(SYS),
       // no thinking: haiku spent ~90% of its output (and ~40s a chunk) thinking about one-line translations
       env: { MAX_THINKING_TOKENS: '0' } });
-    const json = JSON.parse(/\{[\s\S]*\}/.exec(text)?.[0] ?? '{}');
-    for (const i of missing) if (typeof json[i] === 'string' && !/^skip\b/i.test(json[i])) cache.lines![key(i)] = json[i];
+    const found = /\{[\s\S]*\}/.exec(text)?.[0];
+    let json: Record<string, unknown>;
+    try { json = JSON.parse(found ?? ''); } catch { throw new Error(`Claude answered without the lines in words: ${text.trim().slice(0, 120) || '(empty)'}`); }
+    for (const i of missing) { const t = json[i]; if (typeof t === 'string' && !/^skip\b/i.test(t)) cache.lines![key(i)] = t; }
     save();
-  }, first)));
-  return Object.fromEntries(want.filter(i => cache.lines![key(i)]).map(i => [i, cache.lines![key(i)]]));
+  }
 }
 
 /** Chat about code. Runs Claude Code in the worktree, read-only, and keeps the conversation with --resume. */
@@ -243,7 +265,7 @@ ${STE}
 
 ${message}`, {
     cwd,
-    args: ['--allowedTools', 'Read', 'Grep', 'Glob', '--disallowedTools', 'Edit', 'Write', 'Bash', 'NotebookEdit', ...(session ? ['--resume', session] : [])],
+    args: [...LEAN, '--allowedTools', 'Read', 'Grep', 'Glob', '--disallowedTools', 'Edit', 'Write', 'Bash', 'NotebookEdit', ...(session ? ['--resume', session] : [])],
   });
   return { answer: r.result, session: r.session ?? session };
 }
@@ -295,7 +317,7 @@ ${code}`;
       rule: (h.from === 'yours' ? 'yours: ' : h.from === 'risk' ? 'risk: ' : h.from === 'reviewer' ? 'you: ' : '') + String(h.rule ?? ''), message: String(h.message ?? '') }));
   };
   // ponytail: two independent reads, merged: one read alone missed a real auth hole about one time in two. local worktrees also get Read/Grep (siblings, callers)
-  const read = () => ask(prompt, cwd ? { cwd, args: ['--allowedTools', 'Read', 'Grep', 'Glob', '--disallowedTools', 'Edit', 'Write', 'Bash', 'NotebookEdit'] } : {});
+  const read = () => ask(prompt, cwd ? { cwd, args: [...LEAN, '--allowedTools', 'Read', 'Grep', 'Glob', '--disallowedTools', 'Edit', 'Write', 'Bash', 'NotebookEdit'] } : { args: bare(SYS) });
   Promise.allSettled([read(), read()]).then(rs => {
     const ok = rs.flatMap(r => r.status === 'fulfilled' ? [r.value] : []);
     if (!ok.length) throw (rs[0] as PromiseRejectedResult).reason;
@@ -318,7 +340,7 @@ ${session ? 'You made this change earlier in this conversation. Write the notes 
 Where you do not know why something was done, do not guess: put it in "questions". Do not run commands and do not write files.
 Return ONLY the notes JSON object.
 
-${code}`, { cwd: wt, args: [...(session ? ['--resume', session, '--fork-session'] : []), '--allowedTools', 'Read', 'Grep', 'Glob', '--disallowedTools', 'Edit', 'Write', 'Bash', 'NotebookEdit'] })
+${code}`, { cwd: wt, args: [...LEAN, ...(session ? ['--resume', session, '--fork-session'] : []), '--allowedTools', 'Read', 'Grep', 'Glob', '--disallowedTools', 'Edit', 'Write', 'Bash', 'NotebookEdit'] })
     .then(t => { save(JSON.parse(/\{[\s\S]*\}/.exec(t)?.[0] ?? 'x')); notesJobs.delete(wt); })
     .catch(e => notesJobs.set(wt, { state: 'error', error: String(e.message ?? e) }));
 }
@@ -341,7 +363,7 @@ Rules:
 - If the fix needs more than about 30 changed lines, or changes how other code calls this code, change nothing. Start your reply with "Too big for a quick fix:" and say what the full fix needs.
 Reply with one sentence: what you changed.`, {
     cwd: wt,
-    args: ['--no-session-persistence', '--allowedTools', 'Read', 'Grep', 'Glob', 'Edit', 'MultiEdit', '--disallowedTools', 'Bash', 'Write', 'NotebookEdit', '--permission-mode', 'acceptEdits'],
+    args: ['--no-session-persistence', '--strict-mcp-config', '--disable-slash-commands', '--tools', 'Read,Grep,Glob,Edit', '--allowedTools', 'Read', 'Grep', 'Glob', 'Edit', 'MultiEdit', '--disallowedTools', 'Bash', 'Write', 'NotebookEdit', '--permission-mode', 'acceptEdits'],
   })).then(r => ({ ok: true, answer: r.result }), e => ({ ok: false, answer: String((e as Error).message ?? e) }))
     .finally(() => { slot.running--; });
   slot.chain = job.then(r => { slot.last = `${f.path}:${f.line} ${f.rule}: ${r.answer}`; });

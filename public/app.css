@@ -577,6 +577,8 @@ body.dragging { cursor: col-resize; user-select: none; } body.dragging iframe, b
 .code.psload { position: relative; }
 .code.psload::before { content: 'Claude is reading this as pseudo-code…'; position: absolute; bottom: 2px; right: 8px; z-index: 3; padding: 1px 8px; font: 11px/18px 'Segoe UI', system-ui, sans-serif; color: var(--muted); background: var(--panel); border-radius: 4px; animation: pspulse 1.2s ease-in-out infinite; }
 @keyframes pspulse { 50% { opacity: .45; } }
+.code[data-pserr] { position: relative; }
+.code[data-pserr]::before { content: attr(data-pserr); position: absolute; bottom: 2px; right: 8px; max-width: 70%; z-index: 3; padding: 1px 8px; font: 11px/18px 'Segoe UI', system-ui, sans-serif; color: #ffa198; background: var(--panel); border-radius: 4px; }
 .systool .seg { display: inline-flex; gap: 8px; margin-right: 14px; } .systool .dleg { margin-left: 0; }
 .fscope { display: flex; gap: 10px; margin-bottom: 6px; }
 .sysc { margin-bottom: 8px; } .sysc a { cursor: pointer; color: var(--accent); font-size: 12px; } .sysc p { margin: 4px 0 0; }

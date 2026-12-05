@@ -921,7 +921,7 @@ async function loadPseudo(code) {
     if (gen !== psGen || wt !== S.wt) { delete code.dataset.ps; code.classList.remove('psload'); return; }
     for (const [i, t] of Object.entries(lines)) PSEUDO.set(path + ':' + i, t);
     code.dataset.ps = 'done';
-  } catch (e) { code.dataset.ps = 'error'; code.title = 'Pseudo-code failed: ' + e.message; }
+  } catch (e) { code.dataset.ps = 'error'; code.dataset.pserr = `Could not write these lines in words: ${e.message.slice(0, 140)}. Press Words to try again.`; }
   code.classList.remove('psload');
   wordsIn(code);
   if (S.hoverLn?.closest('.code') === code) popShow(S.hoverLn);
@@ -958,6 +958,8 @@ function setWords(on) {
   if (S.hoverLn?.isConnected) setTimeout(() => popShow(S.hoverLn));
   document.querySelectorAll('[data-words]').forEach(b => b.classList.toggle('on', (b.dataset.words === '1') === on));
   document.querySelectorAll('.code[data-ps="done"]').forEach(wordsIn);
+  // a block whose words failed: try it again
+  if (on) document.querySelectorAll('.code[data-ps="error"]').forEach(c => { delete c.dataset.ps; delete c.dataset.pserr; loadPseudo(c); });
 }
 const wordsSwitch = () => `<span class="seg wordsw"><button class="ghost${S.words ? '' : ' on'}" data-words="0" title="Show the code (W)">Code</button><button class="ghost${S.words ? ' on' : ''}" data-words="1" title="Show every line in plain words (W)">Words</button></span>`;
 document.addEventListener('click', e => { const c = !e.ctrlKey && !e.metaKey && e.target.closest('.cut[data-cut]'); if (c) { S.short = false; store.set('short', false); popHide(); return route(true); } const b = e.target.closest('[data-words]'); if (b) setWords(b.dataset.words === '1'); });
