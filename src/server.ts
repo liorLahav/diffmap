@@ -305,23 +305,9 @@ const MANIFEST = /(^|\/)(package\.json|project\.json|go\.mod|pyproject\.toml|set
 const svcs = new WeakMap<Review, Promise<string[]>>();
 const servicesOf = (r: Review, wt: string) => svcs.get(r) ?? (svcs.set(r, treeOf(r, wt).then(t => [...new Set(t.filter(p => MANIFEST.test(p) && p.includes('/') && !NOISE.test(p) && !/(^|\/)(test|tests|fixtures?|examples?)\//.test(p)).map(p => p.slice(0, p.lastIndexOf('/'))))].sort((a, b) => b.length - a.length))), svcs.get(r)!);
 const serviceIn = (svc: string[], file: string) => svc.find(d => file.startsWith(d + '/')) ?? '';
-// hover-a-line pseudo-code, ready before you hover: when a branch opens, every changed block of its code files is translated in the background
-// (cached by line text, so the hover only reads the cache). Unchanged code you open is translated when it shows up
-const warmed = new WeakSet<Review>();
-const WARM_MAX = 400, LINES_MAX = 400;
-function warmPseudo(r: Review, wt: string) {
-  if (!claudeEnabled || warmed.has(r)) return;
-  warmed.add(r);
-  for (const d of r.diff.values()) {
-    if (!d.rows || !isCode(d.path) || NOISE.test(d.path) || isTest(d.path)) continue;
-    const v = fileView(r, wt, d.path);
-    if (!v?.rows.length) continue;
-    const blocks = v.blocks.filter(b => b.changed && b.code);
-    // ponytail: at most WARM_MAX rows a file ahead of time (a 24k-line generated file took 300 calls); the rest is translated when shown
-    const rows = blocks.length ? blocks.flatMap(b => v.rows.slice(b.from, b.to + 1)) : v.rows;
-    explainLines(d.path, rows.slice(0, WARM_MAX), true).catch(() => {});
-  }
-}
+// Words are translated when you look: Words mode on, or a line you hover. Never ahead of time for every branch you open
+// (that was most of the Claude calls, ~900 in a day, for lines nobody read)
+const LINES_MAX = 400;
 function fileView(r: Review, wt: string, path: string, known = false) {
   const d = r.diff.get(path);
   let rows = d?.rows;
@@ -488,7 +474,7 @@ createServer(async (req, res) => {
       });
     });
     const r = await buildReview(wt, baseSpec);
-    if (url.pathname === '/api/review') { warmPseudo(r, wt); return send(res, 200, { ...withClaude(key, r), services: await servicesOf(r, wt) }); }
+    if (url.pathname === '/api/review') { return send(res, 200, { ...withClaude(key, r), services: await servicesOf(r, wt) }); }
     if (url.pathname === '/api/file') {
       const p = q.get('path') ?? '';
       const v = fileView(r, wt, p, !r.files.has(p) && !r.diff.has(p) && (await treeOf(r, wt)).includes(p));

@@ -943,8 +943,8 @@ function staticRisks(facts) {
 }
 
 
-// ---------- code in words: every changed line is translated to pseudo-code once, ahead of time (server, cached by line text):
-// when you rest on a branch in the sidebar, and when it opens. Code mode: hover a line and its words pop up above it.
+// ---------- code in words: lines are translated to pseudo-code when you look (server, cached by line text):
+// Words mode translates the code on screen; Code mode translates a block when you rest on one of its lines and its words pop up above it.
 // Words mode: every line reads in words; hover one and its real code pops up ----------
 const PSEUDO = new Map(); // path:rowIndex -> pseudo-code
 let psBusy = 0, psGen = 0; const psWait = []; // psGen: bumped when the words are cleared (other branch or diff)
@@ -956,6 +956,8 @@ async function loadPseudo(code) {
   // already here from another view of the same lines: no request
   if (lns.some(l => PSEUDO.has(path + ':' + l.dataset.i))) { code.dataset.ps = 'done'; return wordsIn(code); }
   code.dataset.ps = 'loading'; code.classList.add('psload');
+  // an agent is editing (the diff changed in the last 5 s): wait until it stops, or every edit pays for its lines again
+  for (let w; (w = 5000 - (Date.now() - (S.lastSigChange || 0))) > 0;) { await new Promise(r => setTimeout(r, w)); if (!code.isConnected) return; }
   // at most 2 of these at once: each can wait on Claude for a while, and the browser only keeps 6 requests open per server,
   // so more would hold up everything else (the map, the branch list)
   if (psBusy >= 2) await new Promise(r => psWait.push(r)); else psBusy++;
@@ -1007,12 +1009,14 @@ function setWords(on) {
   document.querySelectorAll('.code[data-ps="done"]').forEach(wordsIn);
   // a block whose words failed: try it again
   if (on) document.querySelectorAll('.code[data-ps="error"]').forEach(c => { delete c.dataset.ps; delete c.dataset.pserr; loadPseudo(c); });
+  wordsOnScreen();
 }
 const wordsSwitch = () => `<span class="seg wordsw"><button class="ghost${S.words ? '' : ' on'}" data-words="0" title="Show the code (W)">Code</button><button class="ghost${S.words ? ' on' : ''}" data-words="1" title="Show every line in plain words (W)">Words</button></span>`;
 document.addEventListener('click', e => { const c = !e.ctrlKey && !e.metaKey && e.target.closest('.cut[data-cut]'); if (c) { S.short = false; store.set('short', false); popHide(); return route(true); } const b = e.target.closest('[data-words]'); if (b) setWords(b.dataset.words === '1'); });
 addEventListener('keydown', e => { if ((e.key === 'w' || e.key === 'W') && !e.ctrlKey && !e.metaKey && !e.altKey && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) && !document.activeElement?.isContentEditable) setWords(!S.words); });
-// code gets its words as soon as it is drawn (changed code is cached already, so this is quick)
-new MutationObserver(() => { if (S.pick && !S.pick.code.isConnected) clearPick(); if (S.review?.claude?.enabled === false) return; document.querySelectorAll('.code[data-path]:not([data-path=""]):not([data-ps])').forEach(loadPseudo); })
+// code on screen gets its words when Words mode is on (Code mode: only a block you hover)
+const wordsOnScreen = () => { if (S.words && S.review?.claude?.enabled !== false) document.querySelectorAll('.code[data-path]:not([data-path=""]):not([data-ps])').forEach(loadPseudo); };
+new MutationObserver(() => { if (S.pick && !S.pick.code.isConnected) clearPick(); wordsOnScreen(); })
   .observe(document.body, { childList: true, subtree: true });
 document.addEventListener('mouseover', e => {
   const ln = e.target.closest?.('.code .ln[data-i]'), cut = e.target.closest?.('.cut');
@@ -1022,7 +1026,8 @@ document.addEventListener('mouseover', e => {
   if (!ln || !getSelection().isCollapsed) return;
   const code = ln.closest('.code');
   if (cut || code.dataset.ps === 'done') popShow(ln);
-  else if (!code.dataset.ps && S.review?.claude?.enabled) loadPseudo(code);
+  // rest on it a moment first: moving the mouse across the page must not translate every block it passes
+  else if (!code.dataset.ps && S.review?.claude?.enabled) setTimeout(() => { if (S.hoverLn === ln) loadPseudo(code); }, 600);
 });
 
 // ---------- chat with Claude about a piece of code ----------

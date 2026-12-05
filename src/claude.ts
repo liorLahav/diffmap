@@ -39,13 +39,16 @@ export const jobOf = (key: string): Job => jobs.get(key) ?? { state: enabled ? '
 
 /** Tokens spent by diffmap's own Claude calls since the server started: logged per call, totals at /api/usage */
 export const usage = { calls: 0, input: 0, output: 0, usd: 0 };
-function countUsage(model: string, u: Record<string, number>, usd: number) {
-  const input = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0), output = u.output_tokens ?? 0;
+function countUsage(model: string, u: Record<string, number>, usd: number, label?: string) {
+  const cached = (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
+  const input = (u.input_tokens ?? 0) + cached, output = u.output_tokens ?? 0;
   usage.calls++; usage.input += input; usage.output += output; usage.usd += usd;
-  console.log(`claude ${model}: ${input} in, ${output} out, $${usd.toFixed(4)} (total ${usage.calls} calls, ${usage.input + usage.output} tokens, $${usage.usd.toFixed(2)})`);
+  // what the call was for, and how much of "in" was the same set-up as the call before (cached): a big cached part on a
+  // Words call means Claude Code's own prompt or tools came along
+  console.log(`claude ${model}${label ? ' ' + label : ''}: ${input} in (${cached} cached), ${output} out, $${usd.toFixed(4)} (total ${usage.calls} calls, ${usage.input + usage.output} tokens, $${usage.usd.toFixed(2)})`);
 }
 
-function ask(prompt: string, o: { cwd?: string; model?: string; args?: string[]; env?: Record<string, string> } = {}): Promise<string> {
+function ask(prompt: string, o: { cwd?: string; model?: string; args?: string[]; env?: Record<string, string>; label?: string } = {}): Promise<string> {
   // one-shot calls save no chat: it would land in the branch folder's chat list and hide the agent's own chat
   return askFull(prompt, { ...o, args: ['--no-session-persistence', ...(o.args ?? [])] }).then(r => r.result);
 }
@@ -63,12 +66,17 @@ export function killTree(p: import('node:child_process').ChildProcess) {
   p.kill();
   setTimeout(() => { if (p.exitCode == null && p.signalCode == null) p.kill('SIGKILL'); }, 5_000).unref();
 }
-function askFull(prompt: string, o: { cwd?: string; model?: string; args?: string[]; env?: Record<string, string> } = {}): Promise<{ result: string; session?: string }> {
+let winShell = false;
+function askFull(prompt: string, o: { cwd?: string; model?: string; args?: string[]; env?: Record<string, string>; label?: string } = {}): Promise<{ result: string; session?: string }> {
   return new Promise((res, rej) => {
     // default cwd=tmp so the repo's CLAUDE.md/hooks don't load; prompt via stdin (no arg-length limits)
     // Windows runs claude through a shell, which would split an argument at its spaces and drop an empty one: quote those
-    const q = (a: string) => process.platform === 'win32' && (!a || /\s/.test(a)) ? `"${a}"` : a;
-    const p = spawn('claude', ['-p', '--output-format', 'json', '--model', o.model ?? MODEL, ...(o.args ?? [])].map(q), { cwd: o.cwd ?? tmpdir(), env: o.env && { ...process.env, ...o.env }, shell: process.platform === 'win32', windowsHide: true });
+    const args = ['-p', '--output-format', 'json', '--model', o.model ?? MODEL, ...(o.args ?? [])];
+    const q = (a: string) => (!a || /[\s"]/.test(a)) ? `"${a.replace(/"/g, '\\"')}"` : a;
+    // Windows: claude.exe runs without a shell, so every argument arrives as it is (an empty "--tools" value included: through cmd
+    // it could get lost, and then Claude Code loads all its tools, ~20k tokens a call). An npm install (claude.cmd) needs the shell
+    const p = winShell ? spawn('claude', args.map(q), { cwd: o.cwd ?? tmpdir(), env: o.env && { ...process.env, ...o.env }, shell: true, windowsHide: true })
+      : spawn('claude', args, { cwd: o.cwd ?? tmpdir(), env: o.env && { ...process.env, ...o.env }, windowsHide: true });
     let out = '', err = '', done = false;
     p.stdout.on('data', d => (out += d));
     p.stderr.on('data', d => (err += d));
@@ -79,14 +87,21 @@ function askFull(prompt: string, o: { cwd?: string; model?: string; args?: strin
       rej(new Error('Claude Code took more than 6 minutes and was stopped. Try again.'));
       killTree(p);
     }, 6 * 60_000);
-    p.on('error', e => { clearTimeout(timer); if (!done) { done = true; rej(e); } });
+    p.on('error', e => {
+      clearTimeout(timer);
+      if (done) return;
+      done = true;
+      // no claude.exe on PATH: an npm install's claude.cmd, which only runs through the shell. Try once that way
+      if (process.platform === 'win32' && !winShell && (e as NodeJS.ErrnoException).code === 'ENOENT') { winShell = true; askFull(prompt, o).then(res, rej); return; }
+      rej(e);
+    });
     p.on('close', (code, signal) => {
       clearTimeout(timer);
       if (done) return;
       done = true;
       let j: { is_error?: boolean; result?: string; session_id?: string; total_cost_usd?: number; usage?: Record<string, number> } | undefined;
       try { j = JSON.parse(out); } catch { /* not json */ }
-      if (j?.usage) countUsage(o.model ?? MODEL, j.usage, j.total_cost_usd ?? 0);
+      if (j?.usage) countUsage(o.model ?? MODEL, j.usage, j.total_cost_usd ?? 0, o.label);
       // an error with no text (login expired, rate limit, no credit) came back as a raw JSON dump: say it in words
       // stopped by a signal (code null) is a failure too: its empty answer must never be saved as "nothing found"
       if (code !== 0 || j?.is_error) return rej(new Error(j?.result ? String(j.result) : j ? 'Claude Code answered with an error and no text. Run `claude` in a terminal to check the login and limits.' : (err || out).trim().slice(0, 300) || (code == null ? `Claude Code was stopped (${signal ?? 'killed'})` : `claude exited with code ${code}`)));
@@ -241,30 +256,44 @@ async function explainNow(path: string, rows: { t: string; s: string }[], pseudo
   return out;
 
   async function translate(missing: number[]) {
-    const lo = Math.max(0, missing[0] - 30), hi = Math.min(rows.length - 1, missing[missing.length - 1] + 30);
-    const code = rows.slice(lo, hi + 1).map((r, j) => `${String(lo + j).padStart(3)} ${r.t === ' ' ? ' ' : r.t} ${r.s}`).join('\n');
+    // what Claude sees: each asked line with 4 lines around it, gaps shown as "…". It used to see everything from the first
+    // asked line to the last, which in a slice with cached lines in between was the whole slice (~25k tokens a call), and it
+    // then answered every line it saw (~10k tokens out) while only the asked ones were kept
+    const shown = new Set<number>();
+    for (const i of missing) for (let j = Math.max(0, i - 4); j <= Math.min(rows.length - 1, i + 4); j++) shown.add(j);
+    const order = [...shown].sort((a, b) => a - b), lines: string[] = [];
+    order.forEach((i, k) => { if (k && i !== order[k - 1] + 1) lines.push('    …'); lines.push(`${String(i).padStart(3)} ${rows[i].t === ' ' ? ' ' : rows[i].t} ${rows[i].s}`); });
+    const code = lines.join('\n');
+    const only = `Answer ONLY for lines ${missing.join(', ')}. Do not answer any other line: the others are there only to show the context.`;
     const prompt = pseudo ? `Rewrite each listed line of this code as pseudo-code that a developer who does not know this code reads at a glance.
 Say what the line MEANS here, in plain words and the names of things in this app (gig, worker, squadron), not the syntax or the types.
 Keep the shape: "if … then", "for each …", "return …", "save … to …", "ask … for …". No indentation, only the words.
 Max 10 words a line. Lines with "-" were removed: say what they did. Skip a line that only opens or closes a block.
-Return ONLY JSON: {"<line number>": "pseudo-code", ...} for lines ${missing.join(', ')}.
+${only}
+Return ONLY JSON: {"<line number>": "pseudo-code", ...}
 
 File: ${path}
 ${code}` : `Explain each listed line of this code change to a developer who does not know this code.
 "+" lines were added, "-" lines were removed. For a removed line, say what it did before.
 Say what the line does and why it matters here, not the syntax. Max 15 words each.
 ${STE}
-Return ONLY JSON: {"<line number>": "sentence", ...} for lines ${missing.join(', ')}.
+${only}
+Return ONLY JSON: {"<line number>": "sentence", ...}
 
 File: ${path}
 ${code}`;
-    const text = await ask(prompt, { model: process.env.DIFFMAP_LINE_MODEL ?? 'haiku', args: bare(SYS),
+    const text = await ask(prompt, { model: process.env.DIFFMAP_LINE_MODEL ?? 'haiku', args: bare(SYS), label: `words ${missing.length} lines`,
       // no thinking: haiku spent ~90% of its output (and ~40s a chunk) thinking about one-line translations
       env: { MAX_THINKING_TOKENS: '0' } });
     const found = /\{[\s\S]*\}/.exec(text)?.[0];
     let json: Record<string, unknown>;
     try { json = JSON.parse(found ?? ''); } catch { throw new Error(`Claude answered without the lines in words: ${text.trim().slice(0, 120) || '(empty)'}`); }
-    for (const i of missing) { const t = json[i]; if (typeof t === 'string' && !/^skip\b/i.test(t)) cache.lines![key(i)] = t; }
+    // keep every line it answered that is one we translate (it was paid for), not only the asked ones
+    const ok = new Set(want);
+    for (const [k, t] of Object.entries(json)) {
+      const i = Number(k);
+      if (Number.isInteger(i) && ok.has(i) && shown.has(i) && typeof t === 'string' && !/^skip\b/i.test(t) && !cache.lines![key(i)]) cache.lines![key(i)] = t;
+    }
     save();
   }
 }
