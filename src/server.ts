@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { exec } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { scanWorktrees, resolveBase, signature, collectDiff, listSource, NOISE, git, tryGit } from './git.ts';
+import { scanWorktrees, resolveBase, signature, collectDiff, listSource, blobs, NOISE, git, tryGit } from './git.ts';
 import type { Worktree, DiffFile } from './git.ts';
 import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, layerOf, isCode, isTest } from './analyze.ts';
 import type { FileInfo, Flow, Row, Block, Unit } from './analyze.ts';
@@ -72,16 +72,22 @@ interface Review {
   run: CheckRun; local: boolean; rulesKey?: string; rulesFile?: string; rulesCode?: string; rulesText?: string; diagramKey?: string; diagramCode: string;
 }
 const reviews = new Map<string, Review>();
-const parsed = new Map<string, { key: string; info: FileInfo }>();
-
-function parseCached(cacheKey: string, version: string, path: string, text: () => string): FileInfo {
-  const hit = parsed.get(cacheKey);
-  if (hit?.key === version) return hit.info;
-  let info: FileInfo;
-  // one file ts-morph cannot handle (minified bundle, 3000 nested parens: stack overflow) must not fail the whole review
-  try { info = parseFile(path, text()); } catch { info = { path, units: [], isMigration: false, imports: new Map(), classes: new Map() }; }
-  parsed.set(cacheKey, { key: version, info });
-  return info;
+// parsed files, keyed by path + content (git blob hash, or a hash of the text): a file that is the same in two branches is parsed once,
+// so 87 worktrees of one repo parse it once, not 87 times. The oldest entries go past PARSED_MAX
+const parsed = new Map<string, FileInfo>();
+const PARSED_MAX = 20_000;
+function parseCached(path: string, content: string, text: () => string): FileInfo {
+  const key = path + '\0' + content;
+  let info = parsed.get(key);
+  if (info) parsed.delete(key); // re-set below: most recently used last
+  else {
+    // one file ts-morph cannot handle (minified bundle, 3000 nested parens: stack overflow) must not fail the whole review
+    try { info = parseFile(path, text()); } catch { info = { path, units: [], isMigration: false, imports: new Map(), classes: new Map() }; }
+    if (parsed.size >= PARSED_MAX) parsed.delete(parsed.keys().next().value!);
+  }
+  parsed.set(key, info);
+  // each review gets its own units: marking changes and linking calls write on them, and another branch shares the parse
+  return { ...info, units: info.units.map(u => ({ ...u, calls: [], change: undefined, core: false })) };
 }
 // notes written by the session that made the change (/diffmap-notes skill)
 function readNotes(wt: string): { notes?: Notes; mtime: number; error?: string } {
@@ -124,7 +130,8 @@ function beforeGraph(r: Review, wt: string): Map<string, Unit> {
     if (!d.rows || d.status === 'A' || !isCode(d.path) || NOISE.test(d.path) || isTest(d.path)) continue;
     const text = oldText(d.rows);
     if (text.length > 400_000) continue;
-    try { const f = parseFile(d.path, text); files.set(d.path, { ...f, units: f.units.map(u => ({ ...u, calls: [] })) }); } catch { /* unparsable old version: left out */ }
+    const f = parseCached(d.path, sha1(text), () => text); // the base version is usually the same in every branch: parsed once
+    if (f.units.length) files.set(d.path, f); // unparsable old version: left out
   }
   const { byId } = buildFlows(files, new Set());
   befores.set(r, byId);
@@ -142,16 +149,17 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
   const diff = await collectDiff(wt, base);
   const files = new Map<string, FileInfo>();
   const analyzable = (p: string) => (isCode(p) || /\.(prisma|sql)$/i.test(p)) && !NOISE.test(p);
-  // whole repo source (cached by mtime) so flows can start at unchanged routes that reach changed code
+  // whole repo source so flows can start at unchanged routes that reach changed code. A file the change did not touch is keyed by its
+  // git blob: the same file in another branch (or the same branch rebuilt) is not parsed again. Not in git: by its folder, time and size
+  const blob = await blobs(wt);
   for (const p of (await listSource(wt)).slice(0, 6000)) {
     if (diff.has(p) || !isCode(p) || NOISE.test(p) || isTest(p)) continue;
     const abs = join(wt, p);
     let st: import('node:fs').Stats;
     try { st = statSync(abs); } catch { continue; }
     if (st.size > 400_000) continue;
-    files.set(p, parseCached(abs, `${st.mtimeMs}:${st.size}`, p, () => readFileSync(abs, 'utf8')));
+    files.set(p, parseCached(p, blob.get(p) ?? `${abs}:${st.mtimeMs}:${st.size}`, () => readFileSync(abs, 'utf8')));
   }
-  for (const u of [...files.values()].flatMap(f => f.units)) { u.change = undefined; u.core = false; }
   const changed = new Set<string>();
   const skims = new Map<string, Review['skims'] extends Map<string, infer V> ? V : never>();
   for (const d of diff.values()) {
@@ -159,7 +167,7 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
     const text = newText(d.rows);
     // same cap as unchanged files: ts-morph is synchronous, a 3 MB file froze the whole server for minutes
     if (text.length > 400_000) continue;
-    const info = parseCached(join(wt, d.path), sha1(text), d.path, () => text);
+    const info = parseCached(d.path, sha1(text), () => text);
     markChanges(info, d.rows);
     files.set(d.path, info);
     changed.add(d.path);
@@ -283,6 +291,15 @@ const MANIFEST = /(^|\/)(package\.json|project\.json|go\.mod|pyproject\.toml|set
 const svcs = new WeakMap<Review, Promise<string[]>>();
 const servicesOf = (r: Review, wt: string) => svcs.get(r) ?? (svcs.set(r, treeOf(r, wt).then(t => [...new Set(t.filter(p => MANIFEST.test(p) && p.includes('/') && !NOISE.test(p) && !/(^|\/)(test|tests|fixtures?|examples?)\//.test(p)).map(p => p.slice(0, p.lastIndexOf('/'))))].sort((a, b) => b.length - a.length))), svcs.get(r)!);
 const serviceIn = (svc: string[], file: string) => svc.find(d => file.startsWith(d + '/')) ?? '';
+// a part of the repo for the System overview: its service; with no services, its first folder that names something
+// (src/modules/orders/x.ts -> src/modules/orders; src/server.ts -> src). "src", "app", "modules"… only hold the parts
+const HOLDERS = new Set(['src', 'app', 'apps', 'lib', 'libs', 'packages', 'server', 'backend', 'api', 'modules', 'features', 'services', 'domain', 'core']);
+function areaOf(svc: string[], file: string): string {
+  const s = serviceIn(svc, file); if (s) return s;
+  const parts = file.split('/'); parts.pop();
+  let i = 0; while (i < parts.length - 1 && HOLDERS.has(parts[i])) i++;
+  return parts.slice(0, i + 1).join('/') || '(root)';
+}
 // hover-a-line pseudo-code, ready before you hover: when a branch opens, every changed block of its code files is translated in the background
 // (cached by line text, so the hover only reads the cache). Unchanged code you open is translated when it shows up
 const warmed = new WeakSet<Review>();
@@ -426,6 +443,36 @@ createServer(async (req, res) => {
       return v ? send(res, 200, v) : send(res, 404, { error: v === null ? 'Binary or very large file.' : 'This file is not in this change or the repo.' });
     }
     if (url.pathname === '/api/tree') return send(res, 200, { files: await treeOf(r, wt) });
+    if (url.pathname === '/api/overview') {
+      // the System map from high up: one box per part of the repo (a service, else a top folder), the calls between parts, and what the change touches.
+      // The whole repo is already parsed (and shared between branches), so this is counting, not parsing
+      const B = beforeGraph(r, wt), A = r.byId, svc = await servicesOf(r, wt);
+      const ok = (u?: Unit) => !!u && !isTest(u.file) && (u.kind === 'function' || u.kind === 'method');
+      const parts = new Map<string, { id: string; funcs: number; changed: number; added: number; removed: number; routes: number; tables: Set<string>; outside: Set<string> }>();
+      const part = (file: string) => { const id = areaOf(svc, file); return parts.get(id) ?? parts.set(id, { id, funcs: 0, changed: 0, added: 0, removed: 0, routes: 0, tables: new Set(), outside: new Set() }).get(id)!; };
+      for (const u of A.values()) {
+        if (!ok(u)) continue;
+        const p = part(u.file); p.funcs++;
+        if (u.change === 'added' && !B.has(u.id)) p.added++; else if (u.change) p.changed++;
+        for (const f of u.facts) { if (f.kind === 'route' || f.kind === 'trigger') p.routes++; if (f.kind === 'db') p.tables.add(f.target); if (f.kind === 'http') p.outside.add(f.target); }
+      }
+      for (const u of B.values()) if (ok(u) && !A.has(u.id) && r.diff.has(u.file)) part(u.file).removed++;
+      // calls between parts: now, and (for what the change touched) before. A link the change made or cut is "added" / "removed"
+      const links = new Map<string, { n: number; now: boolean; then: boolean }>();
+      const count = (g: Map<string, Unit>, side: 'now' | 'then') => { for (const u of g.values()) { if (!ok(u)) continue; const a = areaOf(svc, u.file);
+        for (const c of u.calls) { const v = g.get(c); if (!ok(v)) continue; const b = areaOf(svc, v!.file); if (a === b) continue;
+          const l = links.get(a + '\0' + b) ?? links.set(a + '\0' + b, { n: 0, now: false, then: false }).get(a + '\0' + b)!; l[side] = true; if (side === 'now') l.n++; } } };
+      count(A, 'now'); count(B, 'then');
+      const list = [...parts.values()].map(p => ({ ...p, tables: [...p.tables].slice(0, 6), outside: [...p.outside].slice(0, 4), touched: p.changed + p.added + p.removed }));
+      // a big repo: the parts the change touches, the parts next to them, and the biggest others, up to 30
+      const touched = new Set(list.filter(p => p.touched).map(p => p.id)), near = new Set(touched);
+      for (const k of links.keys()) { const [a, b] = k.split('\0'); if (touched.has(a)) near.add(b); if (touched.has(b)) near.add(a); }
+      const keep = new Set([...near, ...list.filter(p => !near.has(p.id)).sort((a, b) => b.funcs - a.funcs).map(p => p.id)].slice(0, Math.max(30, near.size)));
+      return send(res, 200, {
+        parts: list.filter(p => keep.has(p.id)), hidden: list.length - keep.size, services: svc,
+        links: [...links].map(([k, l]) => { const [a, b] = k.split('\0'); return [a, b, l.n, l.now && l.then ? 'same' : l.now ? 'added' : 'removed'] as const; }).filter(([a, b]) => keep.has(a) && keep.has(b)),
+      });
+    }
     if (url.pathname === '/api/graph') {
       // the System map: the whole repo's call graph around the change (or around one function you clicked): who calls it, up to N levels, and what it calls, down to N.
       // Built twice, now and before the change (the base version of each changed file), so the map can show before, after, and the difference between them
@@ -440,7 +487,12 @@ createServer(async (req, res) => {
       const fileNew = (u: Unit) => r.diff.get(u.file)?.status === 'A';
       const rank = (u: Unit) => (!A.has(u.id) || u.change === 'changed' ? 0 : !fileNew(u) ? 1 : 2);
       const allSeeds = [...[...A.values()].filter(u => u.change && (u.kind === 'function' || u.kind === 'method')), ...gone].filter(u => has(u.id)).sort((a, b) => rank(a) - rank(b));
-      const seeds = focus && has(focus) ? [focus] : allSeeds.slice(0, 60).map(u => u.id);
+      // area: one part of the repo, opened from the overview. Its changed functions; a part the change did not touch starts at its entry points
+      const area = q.get('area') ?? '', svcs = await servicesOf(r, wt), inArea = (u: Unit) => areaOf(svcs, u.file) === area;
+      const areaSeeds = !area ? [] : allSeeds.filter(inArea).length ? allSeeds.filter(inArea)
+        : [...A.values()].filter(u => inArea(u) && has(u.id) && u.facts.some(f => f.kind === 'route' || f.kind === 'trigger'))
+          .concat([...A.values()].filter(u => inArea(u) && has(u.id) && (u.kind === 'function' || u.kind === 'method')).sort((a, b) => (callers.get(b.id)?.size ?? 0) - (callers.get(a.id)?.size ?? 0)));
+      const seeds = focus && has(focus) ? [focus] : area ? [...new Set(areaSeeds.map(u => u.id))].slice(0, 30) : allSeeds.slice(0, 60).map(u => u.id);
       const keep = new Set(seeds);
       const walk = (next: (id: string) => string[], depth: number) => {
         let front = seeds;
@@ -452,7 +504,7 @@ createServer(async (req, res) => {
       const nodes = [...keep].map(id => {
         const u = A.get(id) ?? B.get(id)!;
         const state = !B.has(id) ? 'added' : !A.has(id) ? 'removed' : A.get(id)!.change ? 'changed' : 'same';
-        return { id, name: u.name, file: u.file, line: u.at ?? u.start, kind: u.kind, change: A.get(id)?.change, state, doc: u.doc?.slice(0, 160), sig: u.sig?.slice(0, 200), docBefore: B.get(id)?.doc?.slice(0, 160), sigBefore: B.get(id)?.sig?.slice(0, 200), service: serviceIn(svc, u.file), facts: facts(A.get(id)), factsBefore: facts(B.get(id)) };
+        return { id, name: u.name, file: u.file, line: u.at ?? u.start, kind: u.kind, change: A.get(id)?.change, state, doc: u.doc?.slice(0, 160), sig: u.sig?.slice(0, 200), docBefore: B.get(id)?.doc?.slice(0, 160), sigBefore: B.get(id)?.sig?.slice(0, 200), service: serviceIn(svc, u.file), area: areaOf(svc, u.file), facts: facts(A.get(id)), factsBefore: facts(B.get(id)) };
       });
       const edges = nodes.flatMap(n => calls(n.id).filter(c => keep.has(c) && c !== n.id).map(c => {
         const now = !!A.get(n.id)?.calls.includes(c), then = !!B.get(n.id)?.calls.includes(c);

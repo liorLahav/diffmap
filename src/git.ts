@@ -228,6 +228,12 @@ export function parseUnified(text: string): Map<string, { status: 'A' | 'M' | 'D
   return out;
 }
 
+/** path -> git blob hash of every tracked file, from the index: the same hash means the same text, in any worktree */
+export async function blobs(wt: string): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const l of (await tryGit(wt, ['ls-files', '-s'])).split('\n')) { const m = /^\d+ ([0-9a-f]+) \d\t(.+)$/.exec(l); if (m) out.set(m[2], m[1]); }
+  return out;
+}
 export async function listSource(wt: string): Promise<string[]> {
   return (await tryGit(wt, ['ls-files', '-co', '--exclude-standard'])).split('\n').map(s => s.trim()).filter(Boolean);
 }
