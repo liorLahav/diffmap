@@ -518,7 +518,8 @@ createServer(async (req, res) => {
       const owner = (u: Unit) => u.name.includes('.') ? u.name.split('.')[0].toLowerCase() : '';
       const rank = (u: Unit) => (cls && u.name === `${cls}.${name}` ? 0 : cls && owner(u).includes(of.toLowerCase()) ? 1 : spec && u.file.replace(/\.[jt]sx?$/, '').endsWith(spec) ? 2 : u.file === from && !cls ? 2 : 3);
       const u = all.sort((a, b) => rank(a) - rank(b))[0];
-      return send(res, 200, u ? { id: u.id, file: u.file, line: u.at ?? u.start } : { error: `No definition of ${name} found in this repo.` });
+      return send(res, 200, u ? { id: u.id, file: u.file, line: u.at ?? u.start, name: u.name, kind: u.kind, doc: u.doc?.slice(0, 240), sig: u.sig?.slice(0, 240) }
+        : { error: `${name} is not defined in this repo's code (a library, a built-in, or a generated file).` });
     }
     if (url.pathname === '/api/lines' && req.method === 'POST') {
       // English for each changed line in rows [from, to] of a file
