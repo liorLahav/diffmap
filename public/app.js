@@ -6,7 +6,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('dm:' + k, JSON.stringify(v)); } catch { /* private mode */ } },
 };
 const S = {
-  lint: new Map(), triage: {}, chat: null, pr: store.get('pr', null), prs: {}, minePRs: store.get('minePRs', true), side: store.get('side', 'local'), meLogin: store.get('me', ''), wts: [], roots: [], wt: store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
+  lint: new Map(), triage: {}, counted: {}, chat: null, pr: store.get('pr', null), prs: {}, minePRs: store.get('minePRs', true), side: store.get('side', 'local'), meLogin: store.get('me', ''), wts: [], roots: [], wt: new URLSearchParams(location.search).get('wt') || store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
   left: store.get('left', 'map'), sig: null, cv: -1, lastSigChange: 0, auto: store.get('auto', true), short: store.get('short', true), autoFired: null, fileMode: 'skim', filter: '',
 };
 const U = id => S.review?.units[id];
@@ -58,6 +58,7 @@ async function loadWorktrees(force) {
     const r = await api('/api/worktrees', force ? { force: 1 } : {});
     S.wts = r.worktrees; S.roots = r.roots;
     if (!S.wt || !S.wts.some(w => w.path === S.wt)) S.wt = (S.wts.find(w => w.changes || w.ahead) ?? S.wts[0])?.path ?? null;
+    if (S.wt && new URLSearchParams(location.search).get('wt') !== S.wt) history.replaceState(null, '', wtUrl(S.wt, location.hash || '#/'));
     renderSide();
   } catch (e) { $('#wts').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
@@ -140,11 +141,15 @@ function triageLine(w) {
   const t = S.triage[w.path]?.data;
   if (!t || !t.files.length) return '';
   const cur = w.path === S.wt && !S.pr && S.review ? S.review : null;
-  const n = cur ? todoCount(cur) : (t.lint ?? 0) + (t.risks ?? 0);
+  // what you counted when you opened it (it knows your ignores), while its files stay the same
+  const k = t.files.join();
+  if (cur) S.counted[w.path] = { n: todoCount(cur), k };
+  const seen = S.counted[w.path]?.k === k ? S.counted[w.path].n : null;
+  const n = seen ?? (t.lint ?? 0) + (t.risks ?? 0);
   const shares = S.wts.filter(o => o !== w && o.repo === w.repo && S.triage[o.path]?.data)
     .map(o => [o.branch, S.triage[o.path].data.files.filter(f => t.files.includes(f)).length]).filter(([, k]) => k);
   const bits = [
-    cur || t.lint != null || t.risks != null ? (n ? `<b class="bad">${n} to do</b>` : '<span class="good">nothing to do</span>') : '<span>not opened</span>',
+    cur || seen != null || t.lint != null || t.risks != null ? (n ? `<b class="bad">${n} to do</b>` : '<span class="good">nothing to do</span>') : '<span>not opened</span>',
     t.code && !t.tests ? '<b class="bad">no tests</b>' : '',
     t.notes ? '' : 'no notes',
     shares.length ? `<span class="warnc" title="These changes edit the same files: merge one, then check the other">shares files with ${shares.slice(0, 3).map(([b, k]) => `${esc(b.split('/').pop())} (${k})`).join(', ')}${shares.length > 3 ? ` +${shares.length - 3}` : ''}</span>` : '',
@@ -233,6 +238,17 @@ async function route(keepScroll) {
 }
 window.addEventListener('hashchange', () => route(false));
 const go = h => { location.hash = h; };
+// the branch lives in the URL (?wt=…#/route), so Back/Forward move between branches and a link names its branch
+const wtUrl = (wt, h = '#/') => '?wt=' + encodeURIComponent(wt) + h;
+function switchWt(wt, push) {
+  S.pr = null; store.set('pr', null); S.wt = wt; store.set('wt', wt);
+  S.review = null; S.sig = null; S.lastSigChange = 0; S.filter = ''; gotoHits = []; if ($('#gotoin')) $('#gotoin').value = '';
+  $('#view').innerHTML = '<div class="empty">Loading…</div>';
+  if (push) history.pushState(null, '', wtUrl(wt));
+  renderSide();
+  return loadReview();
+}
+window.addEventListener('popstate', () => { const wt = new URLSearchParams(location.search).get('wt'); if (wt && wt !== S.wt) switchWt(wt, false); });
 const goFile = (p, line) => go('#/files/' + encodeURIComponent(p) + (line ? '?line=' + line : ''));
 
 // ---------- overview ----------
@@ -241,7 +257,7 @@ function fallbackHeadline(r) {
   const parts = [[n('route'), 'route', 'routes'], [n('async'), 'job/event handler', 'job/event handlers'], [n('migration'), 'migration', 'migrations'],
     [n('schema'), 'schema change', 'schema changes'], [n('logic'), 'file with other changed logic', 'files with other changed logic']]
     .filter(([c]) => c).map(([c, one, many]) => `${c} ${c > 1 ? many : one}`);
-  return parts.length ? `Touches ${parts.join(', ')}.` : 'No routes, jobs or DB changes found. See the files below.';
+  return !r.stats.files ? 'Nothing changed on this branch compared to main.' : parts.length ? `Touches ${parts.join(', ')}.` : 'No routes, jobs or DB changes found. See Files.';
 }
 
 
@@ -437,14 +453,14 @@ function notesCard(r) {
   const failed = h.job.state === 'error' ? ` <span class="bad" title="${esc(h.job.error)}">failed (hover)</span>` : '';
   if (h.job.state === 'running') return '<div class="notescard"><b>The agent left no notes.</b> <span class="muted">Claude is writing them… this page reloads when they land.</span></div>';
   // the agent's own chat is found: one click runs /diffmap-notes in a copy of it (the original chat is not touched)
-  if (h.agent) return `<div class="notescard"><b>The agent left no notes.</b> Notes say why each part exists and group the change by task.
-    <div><button data-notes="agent">Ask the agent's chat to write them</button>${failed} <span class="muted">runs /diffmap-notes in a copy of the chat that made this change, so the why is the agent's own</span></div>
-    <div class="muted">Or <a data-notes="write">let Claude write them from the code</a> (the why is a guess).</div></div>`;
-  return `<div class="notescard"><b>The agent left no notes.</b> Notes say why each part exists and group the change by task.
-    <ol><li>${h.skill ? 'Skill installed ✓' : '<button class="ghost" data-notes="skill">Install the /diffmap-notes skill</button>'}</li>
-    <li>In the agent's session, run <code>/diffmap-notes</code> <button class="ghost" data-notes="copy">Copy</button>, the agent knows why it did things.</li>
-    <li>This page reloads by itself when the notes land.</li></ol>
-    <div>No Claude Code chat found for this folder? <button class="ghost" data-notes="write">Let Claude write them now</button>${failed} <span class="muted">(reads the code, so the why is a guess)</span></div></div>`;
+  // one line, so the code keeps the room; the other ways fold away
+  const other = `<details class="inl"><summary>other ways</summary><ol>
+    <li>${h.skill ? 'Skill installed ✓' : '<button class="ghost" data-notes="skill">Install the /diffmap-notes skill</button>'}</li>
+    <li>In the agent's own session, run <code>/diffmap-notes</code> <button class="ghost" data-notes="copy">Copy</button>. This page reloads when the notes land.</li>
+    ${h.agent ? '<li><a data-notes="write">Let Claude write them from the code</a> (the why is a guess)</li>' : ''}</ol></details>`;
+  return `<div class="notescard"><b>No notes from the agent.</b> <span class="muted">Notes say why each part exists.</span>
+    ${h.agent ? `<button data-notes="agent" title="Runs /diffmap-notes in a copy of the chat that made this change: the why is the agent's own">Ask the agent's chat</button>`
+      : '<button class="ghost" data-notes="write" title="No Claude Code chat found for this folder. Claude reads the code, so the why is a guess">Let Claude write them</button>'}${failed} ${other}</div>`;
 }
 const flatSteps = () => paths().flatMap((p, pi) => p.steps.map((s, si) => ({ pi, si, ...s }))).filter(s => !s.ref);
 // picking a step only redraws the right side, so the path list keeps its place
@@ -473,6 +489,8 @@ async function renderFlowPage(key) {
   const main = ps.filter(p => !p.affected), aff = ps.filter(p => p.affected);
   // one screen, no page scroll: what it is about on top; the picture (or the step list) left; the code of the picked step right
   const left = ['steps', 'sys'].includes(S.left) ? S.left : 'map';
+  // a live refresh redraws the page: keep where each pane was scrolled
+  const keep = ['.paths', '#dgm', '#sys', '#stepv'].map(q => [q, $(q)?.scrollTop, $(q)?.scrollLeft]);
   $('#view').innerHTML = `${about(r)}
     <div class="fp show-${left}"><section class="lpane">
       <div class="ltabs"><button class="ghost${left === 'map' ? ' on' : ''}" data-left="map">${diagramOf(r)?.kind === 'fix' ? 'What was wrong, and the fix' : 'How it works'}</button><button class="ghost${left === 'steps' ? ' on' : ''}" data-left="steps">Every step (${flat.length})</button><button class="ghost${left === 'sys' ? ' on' : ''}" data-left="sys" title="The whole system around this change: who calls it, what it calls, what data it touches">System</button></div>
@@ -481,11 +499,12 @@ async function renderFlowPage(key) {
       <nav class="lbody paths">
       ${main.length ? '' : '<div class="muted">No functions changed. See Files.</div>'}
       ${ps.map((p, pi) => p.affected ? '' : (p.task && p.task !== ps[pi - 1]?.task ? `<div class="taskh"><b>${esc(p.task.title)}</b>${p.task.why ? `<span class="muted">${esc(p.task.why)}</span>` : ''}</div>` : '') + pathHtml(p, pi)).join('')}
-      ${aff.length ? `<details class="more"${cur && ps[cur.pi].affected ? ' open' : ''}><summary>${aff.length} old entry point${aff.length > 1 ? 's' : ''} that now run changed code</summary>${ps.map((p, pi) => p.affected ? pathHtml(p, pi) : '').join('')}</details>` : ''}
+      ${aff.length ? `<details class="more affd"${(cur && ps[cur.pi].affected) || S.affOpen ? ' open' : ''}><summary>${aff.length} old entry point${aff.length > 1 ? 's' : ''} that now run changed code</summary>${ps.map((p, pi) => p.affected ? pathHtml(p, pi) : '').join('')}</details>` : ''}
       ${rest.length ? `<a class="restf" href="#/files/">+ ${rest.length} other changed file${rest.length > 1 ? 's' : ''} (no functions: ${esc([...new Set(rest.map(f => (LAYER[f.layer] ?? LAYER.other)[1]))].join(', '))})</a>` : ''}
     </nav></section><section class="stepv" id="stepv"></section></div>`;
   $('#view').classList.add('flowv');
   await Promise.all([left === 'map' && drawDiagram($('#dgm'), r), left === 'sys' && drawSystem(), cur && renderStep(cur, flat)]);
+  for (const [q, t, l] of keep) if ($(q) && t != null) { $(q).scrollTop = t; $(q).scrollLeft = l; }
   $('.paths .step.on')?.scrollIntoView({ block: 'nearest' });
 }
 // the left pane: the picture or every step. The picture is drawn when it is shown (it needs its real size)
@@ -622,7 +641,7 @@ async function renderFiles(path) {
   const fd = await fileData(path).catch(e => ({ error: e.message }));
   const body = $('#fbody');
   if (mine !== S.fileSeq || !body) return;
-  if (fd.error || !fd.loaded) { body.innerHTML = `<div class="empty">${esc(fd.error ?? (meta?.binary ? 'Binary file.' : 'Generated / lock file: not loaded.'))}</div>`; return; }
+  if (fd.error || !fd.loaded) { body.innerHTML = `<div class="empty">${esc(fd.error ?? (meta?.binary ? 'Binary file.' : meta ? 'Not shown here (generated, lock or very large file). Full diff shows it.' : 'Not found in this repo.'))}</div>`; return; }
   if (S.fileMode === 'diff') return showMonaco(body, fd);
   // a jump to a line (Ctrl+click, Ctrl+P) opens the block that holds it, even in an unchanged file
   const line = +new URLSearchParams(location.hash.split('?')[1] ?? '').get('line'), at = line ? fd.rows.findIndex(x => x.t !== '-' && x.n === line) : -1;
@@ -777,7 +796,7 @@ function renderTodo() {
       <details class="more"><summary>Which tools ran</summary><ul class="ran">${ran}</ul>${c.uses?.length ? `<div class="muted">The project's own settings win over diffmap's: ${c.uses.map(u => `<code>${esc(u)}</code>`).join(', ')}.</div>` : ''}</details></section>
     ${n?.questions?.length ? `<section><h2>Questions to answer</h2><ul class="qs">${n.questions.map(q => `<li>${linkFiles(q, r)}</li>`).join('')}</ul></section>` : ''}
     ${n?.decisions?.length ? `<section><h2>Choices the agent made for you</h2><div class="decs">${n.decisions.map(d => `<div class="dec"><b>${esc(d.chose)}</b>${d.instead ? ` <span class="muted">instead of</span> ${esc(d.instead)}` : ''}${d.why ? `<div class="muted">${linkFiles(d.why, r)}</div>` : ''}${d.file ? `<a data-file="${esc(d.file)}">${esc(d.file)}</a>` : ''}</div>`).join('')}</div></section>` : ''}
-    ${nIgn ? `<div class="muted">${nIgn} ignored. <a data-unignore>Show them again</a></div>` : ''}</div>`;
+    ${nIgn ? `<details class="more ignd"><summary>${nIgn} ignored on this branch</summary><ul>${[...ignored()].map(k => { const [tool, rule, path, at] = k.split('|'); return `<li><span class="muted">${esc(TOOLS[tool] ?? tool)}</span> ${esc(rule.replace(/^(risk|you): /, ''))} ${path ? `<span class="muted">· ${esc(path)}${/^d+$/.test(at) ? ':' + at : ''}</span>` : '<span class="muted">· everywhere</span>'} <a data-unignore="${esc(k)}">show again</a></li>`; }).join('')}</ul><a data-unignore>Show all again</a></details>` : ''}</div>`;
 }
 async function runRulesCheck() {
   await api('/api/rules-check?' + new URLSearchParams(P()), {}, { method: 'POST' }).catch(e => alert(e.message));
@@ -995,14 +1014,14 @@ document.addEventListener('click', async e => {
   if (t.dataset.fix) return fixIt(+t.dataset.fix, t);
   if (t.dataset.ignore) return ignore(fkey(FIXES[+t.dataset.ignore]));
   if (t.dataset.ignorerule) return ignore(rkey(FIXES[+t.dataset.ignorerule]));
-  if (t.hasAttribute('data-unignore')) { store.set('ign:' + S.wt, []); return route(true); }
+  if (t.hasAttribute('data-unignore')) { const k = t.dataset.unignore; store.set('ign:' + S.wt, k ? [...ignored()].filter(x => x !== k) : []); return route(true); }
   if (t.hasAttribute('data-rulescheck')) return runRulesCheck();
   if (t.hasAttribute('data-saveprompt')) return savePrompt();
   if (t.dataset.notes) return notesAction(t.dataset.notes, t);
   if (t.dataset.side) { S.side = t.dataset.side; store.set('side', S.side); return renderSide(); }
   if (t.dataset.prmine) { S.minePRs = t.dataset.prmine === '1'; store.set('minePRs', S.minePRs); return renderSide(); }
   if (t.dataset.pr) return openPR(t.dataset.prwt, +t.dataset.pr, t);
-  if (t.dataset.wt) { S.pr = null; store.set('pr', null); S.wt = t.dataset.wt; store.set('wt', S.wt); S.review = null; S.sig = null; S.lastSigChange = 0; $('#view').innerHTML = '<div class="empty">Loading…</div>'; S.filter = ''; gotoHits = []; if ($('#gotoin')) $('#gotoin').value = ''; renderSide(); go('#/'); return loadReview(); }
+  if (t.dataset.wt) return switchWt(t.dataset.wt, true);
   if (t.hasAttribute('data-ask-repo')) return openChat(null);
   if (t.hasAttribute('data-ask')) return openChat(await codeContext(t.closest('.code')), t.getBoundingClientRect());
   if (t.hasAttribute('data-chatnew')) return openChat(S.chat?.context, $('#chat').classList.contains('dock') ? undefined : S.chatAnchor);
@@ -1070,7 +1089,7 @@ async function savePrompt() {
   await runRulesCheck();
 }
 // a re-render (live updates) must not close the box or drop what you typed
-document.addEventListener('toggle', e => { if (e.target.classList?.contains('myprompt')) S.promptOpen = e.target.open; if (e.target.classList?.contains('clean')) S.cleanOpen = e.target.open; }, true);
+document.addEventListener('toggle', e => { if (e.target.classList?.contains('myprompt')) S.promptOpen = e.target.open; if (e.target.classList?.contains('clean')) S.cleanOpen = e.target.open; if (e.target.classList?.contains('affd')) S.affOpen = e.target.open; }, true);
 document.addEventListener('input', e => { if (e.target.id === 'reviewPrompt') S.promptDraft = e.target.value; });
 
 // ---------- Ctrl+P: go to any function, file or DB table in the repo (read-only, like an IDE). Ctrl+click works in what it opens ----------
@@ -1169,3 +1188,11 @@ document.addEventListener('click', e => {
   const f = e.target.closest('[data-sysfocus]'); if (f) { S.sysFocus = ''; return drawSystem(); }
 });
 S.sysMode = store.get('sysMode', 'plain');
+// open PRs change while you work: re-read them every 5 minutes, keeping the list on screen meanwhile
+setInterval(() => {
+  if (document.hidden) return;
+  for (const repo of Object.keys(S.prs)) {
+    const w = S.wts.find(x => x.repo === repo);
+    if (w) api('/api/prs', { wt: w.path }, { quiet: true }).then(r => { S.prs[repo] = r; renderSide(); }).catch(() => {});
+  }
+}, 5 * 60_000);

@@ -338,14 +338,16 @@ createServer(async (req, res) => {
         // the agent's own goal says more than its last commit message ("Add diffmap notes")
         files, subject: readNotes(wt).notes?.goal || (await tryGit(wt, ['log', '-1', '--format=%s', `${base.from}..HEAD`])).trim(),
         code: files.some(p => isCode(p) && !isTest(p)), tests: files.some(p => isTest(p)), notes: existsSync(join(wt, '.diffmap', 'notes.json')),
-        lint: prev?.run.state === 'done' ? prev.run.findings.length : undefined, risks: rules?.filter(h => !h.old && h.severity !== 'low').length,
+        // counted the way the To do tab counts: static findings + Claude's serious ones (and everything your review prompt flagged) + deleted tests
+        lint: prev?.run.state === 'done' ? prev.run.findings.length + [...prev.diff.values()].filter(d => d.status === 'D' && isTest(d.path)).length : undefined,
+        risks: rules?.filter(h => h.rule.startsWith('you: ') || (!h.old && h.severity !== 'low')).length,
       });
     }
     const r = await buildReview(wt, baseSpec);
     if (url.pathname === '/api/review') return send(res, 200, withClaude(key, r));
     if (url.pathname === '/api/file') {
       const v = fileView(r, wt, q.get('path') ?? '');
-      return v ? send(res, 200, v) : send(res, 404, { error: 'file not in this change' });
+      return v ? send(res, 200, v) : send(res, 404, { error: 'This file is not in this change or the repo.' });
     }
     if (url.pathname === '/api/graph') {
       // the System map: the whole repo's call graph around the change (or around one function you clicked): who calls it, up to N levels, and what it calls, down to N

@@ -452,7 +452,6 @@ a { color: var(--accent); }
 .ln .src .pseudo { font-family: var(--font-text); font-size: 14px; color: #e9d9a6; }
 .ln:has(.pseudo) { background-color: color-mix(in oklab, #e9d9a6 7%, transparent) !important; }
 .code.psload .ln:hover .src { opacity: .55; }
-.code.psload .ln:hover::after { content: 'Claude is writing pseudo-code…'; position: sticky; right: 0; margin-left: auto; padding: 0 10px; font: 13px var(--font-text); color: var(--muted); }
 .codebar { align-items: center; }
 .codebar .pshint { margin-right: auto; font-size: 13px; }
 .ln:has(.pseudo) .fxtag, .ln:has(.pseudo) .linttag { display: none; }
@@ -553,3 +552,8 @@ body.loading::before { opacity: 1; animation: loadbar 1s linear infinite; }
 .fp.show-sys .lmap, .fp.show-sys .paths, .fp:not(.show-sys) .lsys { display: none !important; }
 .fp.show-sys .lsys { flex-direction: column !important; } .systool { flex: none; }
 .flowv .fp.show-sys.sys-wide { grid-template-columns: 1fr; } .fp.show-sys.sys-wide #stepv { display: none; }
+.ignd ul { margin: 6px 0; padding-left: 18px; font-size: 12.5px; } .ignd a { cursor: pointer; color: var(--accent); }
+/* hover a line: Claude is turning this block into pseudo-code */
+.code.psload { position: relative; }
+.code.psload::before { content: 'Claude is reading this as pseudo-code…'; position: absolute; top: 2px; right: 8px; z-index: 3; padding: 1px 8px; font: 11px/18px 'Segoe UI', system-ui, sans-serif; color: var(--muted); background: var(--panel); border-radius: 4px; animation: pspulse 1.2s ease-in-out infinite; }
+@keyframes pspulse { 50% { opacity: .45; } }
