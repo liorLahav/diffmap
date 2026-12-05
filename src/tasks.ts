@@ -5,6 +5,7 @@ import type { FileInfo, Flow, Unit } from './analyze.ts';
 import { isTest } from './analyze.ts';
 
 export interface Notes {
+  writtenBy?: 'agent' | 'diffmap';
   goal?: string;
   tasks?: { id?: string; title: string; why?: string; summary?: string; how?: string; risks?: string[]; asked?: boolean; files?: string[]; units?: string[] }[];
   units?: Record<string, string>;

@@ -6,12 +6,12 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { exec } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { scanWorktrees, resolveBase, signature, collectDiff, listSource, NOISE, git, tryGit } from './git.ts';
+import { scanWorktrees, resolveBase, signature, collectDiff, listSource, blobs, NOISE, git, tryGit } from './git.ts';
 import type { Worktree, DiffFile } from './git.ts';
 import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, layerOf, isCode, isTest } from './analyze.ts';
 import type { FileInfo, Flow, Row, Block, Unit } from './analyze.ts';
 import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat, checkRules, rulesJob, RISKS, CHECK_V, fixFinding, fixJob, writeNotes, notesJob, drawDiagram, diagramJob, usage } from './claude.ts';
-import { checksFor, rulesOf } from './checks.ts';
+import { checksFor, rulesOf, prefs, setPrefs, TOOLS } from './checks.ts';
 import type { CheckRun } from './checks.ts';
 import { buildTasks } from './tasks.ts';
 import { slugOf, listPRs, prInfo, fetchPR, me } from './github.ts';
@@ -48,7 +48,8 @@ const PORT = Number(process.env.PORT ?? 4317);
 const CONFIG = join(ROOT, 'config.json');
 const sha1 = (s: string) => createHash('sha1').update(s).digest('hex');
 
-const config: { roots: string[]; reviewPrompt?: string } = existsSync(CONFIG) ? JSON.parse(readFileSync(CONFIG, 'utf8')) : { roots: [homedir()] };
+const config: { roots: string[]; reviewPrompt?: string; checks?: { off: string[]; skip: string[] } } = existsSync(CONFIG) ? JSON.parse(readFileSync(CONFIG, 'utf8')) : { roots: [homedir()] };
+setPrefs(config.checks ?? {}); // static check tools turned off, rules never reported (Settings → Static check rules)
 // the Claude check's cache key: the change + rules (rulesKey) + your review prompt
 const rk = (r: { rulesKey?: string }) => r.rulesKey && (config.reviewPrompt ? sha1(r.rulesKey + '0' + config.reviewPrompt) : r.rulesKey);
 
@@ -72,16 +73,22 @@ interface Review {
   run: CheckRun; local: boolean; rulesKey?: string; rulesFile?: string; rulesCode?: string; rulesText?: string; diagramKey?: string; diagramCode: string;
 }
 const reviews = new Map<string, Review>();
-const parsed = new Map<string, { key: string; info: FileInfo }>();
-
-function parseCached(cacheKey: string, version: string, path: string, text: () => string): FileInfo {
-  const hit = parsed.get(cacheKey);
-  if (hit?.key === version) return hit.info;
-  let info: FileInfo;
-  // one file ts-morph cannot handle (minified bundle, 3000 nested parens: stack overflow) must not fail the whole review
-  try { info = parseFile(path, text()); } catch { info = { path, units: [], isMigration: false, imports: new Map(), classes: new Map() }; }
-  parsed.set(cacheKey, { key: version, info });
-  return info;
+// parsed files, keyed by path + content (git blob hash, or a hash of the text): a file that is the same in two branches is parsed once,
+// so 87 worktrees of one repo parse it once, not 87 times. The oldest entries go past PARSED_MAX
+const parsed = new Map<string, FileInfo>();
+const PARSED_MAX = 20_000;
+function parseCached(path: string, content: string, text: () => string): FileInfo {
+  const key = path + '\0' + content;
+  let info = parsed.get(key);
+  if (info) parsed.delete(key); // re-set below: most recently used last
+  else {
+    // one file ts-morph cannot handle (minified bundle, 3000 nested parens: stack overflow) must not fail the whole review
+    try { info = parseFile(path, text()); } catch { info = { path, units: [], isMigration: false, imports: new Map(), classes: new Map() }; }
+    if (parsed.size >= PARSED_MAX) parsed.delete(parsed.keys().next().value!);
+  }
+  parsed.set(key, info);
+  // each review gets its own units: marking changes and linking calls write on them, and another branch shares the parse
+  return { ...info, units: info.units.map(u => ({ ...u, calls: [], change: undefined, core: false })) };
 }
 // notes written by the session that made the change (/diffmap-notes skill)
 function readNotes(wt: string): { notes?: Notes; mtime: number; error?: string } {
@@ -100,6 +107,8 @@ function cleanNotes(raw: unknown): Notes | undefined {
   const own = Object.create(null) as Record<string, string>;
   if (obj(n.units)) for (const [k, v] of Object.entries(n.units)) if (typeof v === 'string') own[k] = v;
   return {
+    // who wrote them: the agent that made the change (its /diffmap-notes, or a copy of its chat), or diffmap's Claude reading the code
+    writtenBy: n.writtenBy === 'diffmap' ? 'diffmap' : 'agent',
     goal: str(n.goal),
     tasks: (Array.isArray(n.tasks) ? n.tasks : []).filter(obj).map((t, i) => ({
       id: str(t.id), title: str(t.title) ?? `Task ${i + 1}`, why: str(t.why), summary: str(t.summary), how: str(t.how), risks: strs(t.risks),
@@ -124,7 +133,8 @@ function beforeGraph(r: Review, wt: string): Map<string, Unit> {
     if (!d.rows || d.status === 'A' || !isCode(d.path) || NOISE.test(d.path) || isTest(d.path)) continue;
     const text = oldText(d.rows);
     if (text.length > 400_000) continue;
-    try { const f = parseFile(d.path, text); files.set(d.path, { ...f, units: f.units.map(u => ({ ...u, calls: [] })) }); } catch { /* unparsable old version: left out */ }
+    const f = parseCached(d.path, sha1(text), () => text); // the base version is usually the same in every branch: parsed once
+    if (f.units.length) files.set(d.path, f); // unparsable old version: left out
   }
   const { byId } = buildFlows(files, new Set());
   befores.set(r, byId);
@@ -142,16 +152,17 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
   const diff = await collectDiff(wt, base);
   const files = new Map<string, FileInfo>();
   const analyzable = (p: string) => (isCode(p) || /\.(prisma|sql)$/i.test(p)) && !NOISE.test(p);
-  // whole repo source (cached by mtime) so flows can start at unchanged routes that reach changed code
+  // whole repo source so flows can start at unchanged routes that reach changed code. A file the change did not touch is keyed by its
+  // git blob: the same file in another branch (or the same branch rebuilt) is not parsed again. Not in git: by its folder, time and size
+  const blob = await blobs(wt);
   for (const p of (await listSource(wt)).slice(0, 6000)) {
     if (diff.has(p) || !isCode(p) || NOISE.test(p) || isTest(p)) continue;
     const abs = join(wt, p);
     let st: import('node:fs').Stats;
     try { st = statSync(abs); } catch { continue; }
     if (st.size > 400_000) continue;
-    files.set(p, parseCached(abs, `${st.mtimeMs}:${st.size}`, p, () => readFileSync(abs, 'utf8')));
+    files.set(p, parseCached(p, blob.get(p) ?? `${abs}:${st.mtimeMs}:${st.size}`, () => readFileSync(abs, 'utf8')));
   }
-  for (const u of [...files.values()].flatMap(f => f.units)) { u.change = undefined; u.core = false; }
   const changed = new Set<string>();
   const skims = new Map<string, Review['skims'] extends Map<string, infer V> ? V : never>();
   for (const d of diff.values()) {
@@ -159,7 +170,7 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
     const text = newText(d.rows);
     // same cap as unchanged files: ts-morph is synchronous, a 3 MB file froze the whole server for minutes
     if (text.length > 400_000) continue;
-    const info = parseCached(join(wt, d.path), sha1(text), d.path, () => text);
+    const info = parseCached(d.path, sha1(text), () => text);
     markChanges(info, d.rows);
     files.set(d.path, info);
     changed.add(d.path);
@@ -186,7 +197,8 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
     return files.get(p)!.units.filter(u => u.change && sk.unitRows[u.id] && u.kind !== 'imports').map(u => { const r = sk.unitRows[u.id]; return `### ${u.id}\n${rowsText(rows.slice(r[0], r[1] + 1).slice(0, 120))}`; }); })
     .concat([...diff.values()].filter(d => d.status === 'D' && d.rows && analyzable(d.path)).map(d => `### (deleted file) ${d.path}\n${rowsText(d.rows!.slice(0, 120))}`))
     .join('\n\n').slice(0, 120_000);
-  const diagramKey = diagramCode ? sha1('diagram\n' + diagramCode) : undefined;
+  // v3: old-way boxes built from the removed lines only; the diagram also tells the old way and the new way in numbered steps; diagrams drawn before that are drawn again
+  const diagramKey = diagramCode ? sha1('diagram3\n' + diagramCode) : undefined;
   const flowKey = (f: Flow) => sha1(f.id + f.units.map(id => unitKey.get(id) ?? byId.get(id)!.hash).join());
   const claudeReq = {
     headlineKey: sig.split(':')[0], units: reqUnits,
@@ -364,6 +376,17 @@ createServer(async (req, res) => {
     if (!url.pathname.startsWith('/api/')) return serveStatic(res, join(ROOT, 'public'), url.pathname.slice(1));
 
     if (url.pathname === '/api/usage') return send(res, 200, usage);
+    if (url.pathname === '/api/checks-config') {
+      // Settings → Static check rules: which tools run and which rules never show, for every repo. Saving checks every change again
+      if (req.method === 'POST') {
+        const b = JSON.parse(await readBody(req));
+        setPrefs({ off: Array.isArray(b.off) ? b.off : [], skip: Array.isArray(b.skip) ? b.skip : [] });
+        config.checks = { off: [...prefs.off], skip: prefs.skip };
+        writeFileSync(CONFIG, JSON.stringify(config, null, 2));
+        reviews.clear(); // their check runs used the old settings
+      }
+      return send(res, 200, { tools: TOOLS, off: [...prefs.off], skip: prefs.skip });
+    }
     if (url.pathname === '/api/worktrees') return send(res, 200, { roots: config.roots, worktrees: await getWorktrees(q.has('force')) });
     if (url.pathname === '/api/roots' && req.method === 'POST') {
       const roots = (JSON.parse(await readBody(req)).roots as string[]).map(r => resolve(r)).filter(r => existsSync(r));
@@ -530,7 +553,7 @@ Question: ${message}`;
       const session = q.get('from') === 'agent' ? agentSession(wt) : undefined;
       if (q.get('from') === 'agent' && !session) return send(res, 400, { error: "No Claude Code chat that edited files was found for this folder" });
       const skill = readFileSync(join(SKILL_SRC, 'SKILL.md'), 'utf8').replace(/^---[\s\S]*?---\s*/, '');
-      writeNotes(wt, skill, r.rulesCode, j => { mkdirSync(join(wt, '.diffmap'), { recursive: true }); writeFileSync(join(wt, '.diffmap', 'notes.json'), JSON.stringify(j, null, 2)); }, session);
+      writeNotes(wt, skill, r.rulesCode, j => { mkdirSync(join(wt, '.diffmap'), { recursive: true }); writeFileSync(join(wt, '.diffmap', 'notes.json'), JSON.stringify({ ...(j as object), writtenBy: session ? 'agent' : 'diffmap' }, null, 2)); }, session);
       return send(res, 200, notesJob(wt));
     }
     if (url.pathname === '/api/fix' && req.method === 'POST') {

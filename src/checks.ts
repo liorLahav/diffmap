@@ -40,6 +40,17 @@ function run(cmd: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv):
 }
 const json = (s: string) => { try { return JSON.parse(s.slice(s.indexOf('{'))); } catch { return undefined; } };
 
+// ---- your settings for every repo (Settings → Static check rules): tools turned off, and rules never reported ----
+export const TOOLS: Tool[] = ['eslint', 'biome', 'semgrep', 'jscpd', 'tsc', 'knip'];
+export const prefs = { off: new Set<Tool>(), skip: [] as string[] };
+// a skipped rule matches by its full name or its last part: "noExplicitAny" also skips "lint/suspicious/noExplicitAny"
+const skipped = (rule: string) => prefs.skip.some(s => rule === s || rule.endsWith('/' + s));
+export function setPrefs(p: { off?: string[]; skip?: string[] }) {
+  prefs.off = new Set((p.off ?? []).filter((t): t is Tool => TOOLS.includes(t as Tool)));
+  prefs.skip = [...new Set((p.skip ?? []).map(s => String(s).trim()).filter(Boolean))];
+  runs.clear(); checks.version++; // every change is checked again with the new settings
+}
+
 // ---- one run per (worktree, diff signature); results arrive in the background ----
 const runs = new Map<string, CheckRun>();
 export const checks = { version: 0 };
@@ -88,11 +99,12 @@ async function runAll(wt: string, files: ChangedFile[], local: boolean, r: Check
       ['knip', () => !local ? Promise.resolve('skipped: only for local worktrees') : knip(wt, byPath)],
     ];
     await Promise.all(jobs.map(async ([tool, fn]) => {
+      if (prefs.off.has(tool)) { r.tools[tool] = 'off (Settings → Static check rules)'; return; }
       try {
         const got = await fn();
         if (typeof got === 'string') { r.tools[tool] = got; return; }
         // keep what the change is responsible for: findings in changed files, on added lines (tsc / unused files: any line)
-        const mine = got.map(f => ({ ...f, path: norm(f.path) })).filter(f => byPath.has(f.path) && !FORMAT_ONLY.test(f.rule) && !GENERATED.test(byPath.get(f.path)!.text.slice(0, 600)))
+        const mine = got.map(f => ({ ...f, path: norm(f.path) })).filter(f => byPath.has(f.path) && !FORMAT_ONLY.test(f.rule) && !skipped(f.rule) && !GENERATED.test(byPath.get(f.path)!.text.slice(0, 600)))
           .map(f => ({ ...f, added: byPath.get(f.path)!.added.has(f.line) }))
           .filter(f => f.added || f.tool === 'tsc' || f.rule === 'unused-file'
             // ponytail: Biome reports complexity on the function's first line; count it when lines were added in the next 60 lines (use the unit range if this misfires)

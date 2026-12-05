@@ -555,7 +555,23 @@ body.loading::before { opacity: 1; animation: loadbar 1s linear infinite; }
 .fp.show-sys .lsys { display: flex; }
 .fp.show-sys .lmap, .fp.show-sys .paths, .fp:not(.show-sys) .lsys { display: none !important; }
 .fp.show-sys .lsys { flex-direction: column !important; } .systool { flex: none; }
-.flowv .fp.show-sys.sys-wide { grid-template-columns: 1fr; } .fp.show-sys.sys-wide #stepv { display: none; }
+/* the split: left pane | bar | code. Drag the bar (--lw), or fold either side with its arrows */
+.flowv .fp { grid-template-columns: var(--lw, minmax(340px, 42%)) 16px minmax(0, 1fr); gap: 0; }
+.flowv .fp > .lpane { grid-column: 1; } .flowv .fp > .split { grid-column: 2; } .flowv .fp > .stepv { grid-column: 3; min-width: 0; }
+.flowv .fp.fold-code { grid-template-columns: minmax(0, 1fr) 16px 0; } .fp.fold-code > .stepv { display: none; }
+.flowv .fp.fold-left { grid-template-columns: 0 16px minmax(0, 1fr); } .fp.fold-left > .lpane { display: none; }
+.split { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; cursor: col-resize; user-select: none; }
+.split::before { content: ''; position: absolute; width: 2px; height: 40px; border-radius: 2px; background: var(--line); pointer-events: none; }
+.split { position: relative; } .split:hover::before { background: var(--accent); }
+.split button { position: relative; z-index: 1; padding: 2px 3px; font-size: 10px; line-height: 1; cursor: pointer; opacity: .45; }
+.split:hover button { opacity: 1; }
+.fp.fold-left .split, .fp.fold-code .split { cursor: default; }
+.fp.fold-left .split::before, .fp.fold-code .split::before { display: none; }
+body.dragging { cursor: col-resize; user-select: none; } body.dragging iframe, body.dragging svg { pointer-events: none; }
+/* System map fills its pane; Fit shrinks the whole map into it */
+.lsys #sys { flex: 1; min-height: 0; max-height: none; } #sys.fit { overflow: hidden; } #sys.fit svg { display: block; }
+/* narrow window: the two sides stack, no bar to drag */
+@media (max-width: 1000px) { .flowv .fp, .flowv .fp.fold-code, .flowv .fp.fold-left { grid-template-columns: 1fr; } .flowv .fp > .lpane, .flowv .fp > .stepv { grid-column: 1; } .flowv .fp > .split { display: none; } }
 .ignd ul { margin: 6px 0; padding-left: 18px; font-size: 12.5px; } .ignd a { cursor: pointer; color: var(--accent); }
 /* hover a line: Claude is turning this block into pseudo-code */
 .code.psload { position: relative; }
@@ -591,3 +607,33 @@ a.svc:focus-visible { outline: 2px solid var(--sv); outline-offset: 2px; }
 #sideq { margin: 0 10px 6px; padding: 6px 9px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: 13px; }
 #sideq:focus { outline: none; border-color: var(--accent); }
 #wts [hidden] { display: none !important; }
+
+/* the file the code comes from, right on top of the code */
+.filebar { display: flex; align-items: baseline; gap: 0; margin: 10px 0 0; padding: 6px 10px; font: 12.5px var(--mono); background: #26251e; border: 1px solid var(--line); border-bottom: 0; border-radius: var(--r) var(--r) 0 0; color: var(--bright); cursor: pointer; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.filebar .fdir { color: var(--muted); overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; flex: 0 1 auto; min-width: 0; }
+.filebar b { flex: none; } .filebar .muted { flex: none; }
+.filebar:hover b { color: var(--accent); text-decoration: underline; }
+.filebar + #stepcode, .filebar + .code, .filebar + .box { margin-top: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
+/* How it works: the old way and the new way, step by step */
+.dsteps { margin: 8px 0 12px; } .dsteps summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.dstepcols { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 8px; }
+.dstepcols > div { padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r); font-size: 13px; }
+.dstepcols .dold { border-color: #f8514955; background: #f851490d; } .dstepcols .dnew { border-color: #3fb95055; background: #3fb9500d; }
+.dstepcols ol { margin: 6px 0 0; padding-left: 20px; } .dstepcols li { margin: 3px 0; }
+.dstepcols li.wrong { color: #ffa198; } .dstepcols li.moved { color: #7ee2a8; }
+/* Settings → Static check rules */
+#checkscfg { width: min(520px, 92vw); background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 18px 20px; }
+#checkscfg::backdrop { background: #0008; }
+#checkscfg h3 { margin: 0 0 4px; } #checkscfg fieldset { border: 1px solid var(--line); border-radius: var(--r); margin: 10px 0; padding: 8px 12px; display: grid; gap: 4px; }
+#checkscfg .skipl { display: grid; gap: 6px; margin-top: 8px; }
+#checkscfg textarea { width: 100%; box-sizing: border-box; font: 12.5px var(--mono); background: #1c1b16; color: var(--text); border: 1px solid var(--line); border-radius: var(--r); padding: 6px 8px; }
+#checkscfg .dlgbtns { display: flex; justify-content: flex-end; gap: 10px; margin-top: 12px; }
+/* where a finding or risk came from: AI, linter, type checker, security scan, the agent's notes, diffmap's code analysis */
+.srctag { display: inline-block; margin: 0 6px 0 4px; padding: 0 6px; border-radius: 3px; border: 1px solid; font: 10.5px/1.6 var(--mono); white-space: nowrap; vertical-align: 1px; letter-spacing: 0; }
+.srctag.src-ai { color: #d2a8ff; border-color: #d2a8ff66; background: #d2a8ff12; }
+.srctag.src-lint { color: #79c0ff; border-color: #79c0ff66; background: #79c0ff12; }
+.srctag.src-types { color: #a5d6ff; border-color: #a5d6ff55; background: #a5d6ff10; }
+.srctag.src-sec { color: #ffa657; border-color: #ffa65766; background: #ffa65712; }
+.srctag.src-notes { color: #7ee2a8; border-color: #7ee2a866; background: #7ee2a812; }
+.srctag.src-code { color: #c9c8c2; border-color: #625f55; background: #31302966; }
+.risks li .srctag { margin-left: 0; }

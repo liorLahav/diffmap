@@ -226,6 +226,7 @@ function renderTop() {
       ${c?.enabled ? `<button class="ghost" id="sumBtn" ${c.state === 'running' ? 'disabled' : ''}>Summarize with Claude now</button>
       <label><input type="checkbox" id="auto" ${S.auto ? 'checked' : ''}> Summarize by itself when the code stops changing</label>` : '<div class="muted">Claude is off (set DIFFMAP_CLAUDE=1).</div>'}
       <label><input type="checkbox" id="short" ${S.short ? 'checked' : ''}> Shorten code (hide types and long values)</label>
+      <button class="ghost" data-checkscfg title="Turn check tools on or off, and rules you never want to see">Static check rules…</button>
     </div></details>`;
   const hash = location.hash || '#/', n = r ? todoCount(r) : 0;
   $('#tabs').innerHTML = [['#/', 'Flow', !/^#\/(files|todo)/.test(hash)], ['#/todo', `To do${n ? ` <span class="cnt">${n}</span>` : ''}`, hash.startsWith('#/todo')], ['#/files/', 'Files', hash.startsWith('#/files')]]
@@ -338,7 +339,7 @@ function diagramOf(r) {
   const us = d.nodes.map(unitFor).filter(Boolean), newOnly = us.length && us.every(id => U(id).change === 'added');
   if (!newOnly && !allNew(r)) return d;
   const nodes = d.nodes.filter(n => n.state !== 'removed'), ids = new Set(nodes.map(n => n.id));
-  return { ...d, kind: d.kind === 'fix' ? 'feature' : d.kind, before: '', nodes: nodes.map(n => ({ ...n, state: 'new' })),
+  return { ...d, kind: d.kind === 'fix' ? 'feature' : d.kind, before: '', stepsBefore: [], nodes: nodes.map(n => ({ ...n, state: 'new' })),
     edges: d.edges.filter(e => e.state !== 'removed' && ids.has(e.from) && ids.has(e.to)).map(e => ({ ...e, state: 'new' })) };
 }
 // colour by change only when old and new mix (a fix, an edit). All new: green everywhere is noise, so colour by what the box is
@@ -414,6 +415,9 @@ function diagramHtml(r) {
     : st === 'error' ? `Claude could not draw it: ${r.diagramState.error}` : c?.enabled ? 'Drawn from the code. Claude draws it in plain words when it summarizes (Settings).' : 'Drawn from the code.';
   return `<section class="dgm">
     ${d?.summary ? `<p class="dsum">${esc(d.summary)}</p>` : ''}${d?.before ? `<p class="dbefore"><b>Before:</b> ${esc(d.before)}</p>` : ''}
+    ${d?.stepsBefore?.length || d?.stepsAfter?.length ? `<details class="dsteps"><summary>Step by step${d.stepsBefore?.length ? ': the old way and the new way' : ''}</summary><div class="dstepcols">
+      ${d.stepsBefore?.length ? `<div class="dold"><b>Before (old way)</b><ol>${d.stepsBefore.map(s => `<li${/\(wrong\b/i.test(s) ? ' class="wrong"' : ''}>${esc(s)}</li>`).join('')}</ol></div>` : ''}
+      ${d.stepsAfter?.length ? `<div class="dnew"><b>${d.stepsBefore?.length ? 'Now (new way)' : 'What happens now'}</b><ol>${d.stepsAfter.map(s => `<li${/\((new|changed)\)/i.test(s) ? ' class="moved"' : ''}>${esc(s)}</li>`).join('')}</ol></div>` : ''}</div></details>` : ''}
     ${changeColours(d) ? `<div class="dleg">${[...d.nodes, ...d.edges].some(n => n.state === 'removed') ? '<span class="lg rem">old way (gone now)</span>' : ''}<span class="lg new">new</span><span class="lg chg">changed</span><span class="lg same">unchanged</span></div>` : ''}
     <div id="dgm" class="diagram"></div>
     <div class="muted dnote">Click a box to read its code on the right.${note ? ' ' + esc(note) : ''}</div></section>`;
@@ -535,7 +539,7 @@ async function renderFlowPage(key) {
   // a live refresh redraws the page: keep where each pane was scrolled
   const keep = ['.paths', '#dgm', '#sys', '#stepv'].map(q => [q, $(q)?.scrollTop, $(q)?.scrollLeft]);
   $('#view').innerHTML = `${about(r)}
-    <div class="fp show-${left}"><section class="lpane">
+    <div class="fp show-${left}${S.fold ? ' fold-' + S.fold : ''}"${S.lw ? ` style="--lw:${S.lw}px"` : ''}><section class="lpane">
       <div class="ltabs"><button class="ghost${left === 'map' ? ' on' : ''}" data-left="map">How it works</button><button class="ghost${left === 'steps' ? ' on' : ''}" data-left="steps">Every step (${flat.length})</button><button class="ghost${left === 'sys' ? ' on' : ''}" data-left="sys" title="The whole system around this change: who calls it, what it calls, what data it touches">System</button></div>
       <div class="lbody lmap">${diagramHtml(r)}</div>
       <div class="lbody lsys"><div class="systool" id="systool"></div><div id="sys" class="diagram"></div></div>
@@ -544,7 +548,7 @@ async function renderFlowPage(key) {
       ${ps.map((p, pi) => p.affected ? '' : (p.task && p.task !== ps[pi - 1]?.task ? `<div class="taskh"><b>${esc(p.task.title)}</b>${p.task.why ? `<span class="muted">${esc(p.task.why)}</span>` : ''}</div>` : '') + pathHtml(p, pi)).join('')}
       ${aff.length ? `<details class="more affd"${(cur && ps[cur.pi].affected) || S.affOpen || !main.length ? ' open' : ''}><summary>${aff.length} old entry point${aff.length > 1 ? 's' : ''} that now run changed code</summary>${ps.map((p, pi) => p.affected ? pathHtml(p, pi) : '').join('')}</details>` : ''}
       ${rest.length ? `<a class="restf" href="#/files/">+ ${rest.length} other changed file${rest.length > 1 ? 's' : ''} (no functions: ${esc([...new Set(rest.map(f => (LAYER[f.layer] ?? LAYER.other)[1]))].join(', '))})</a>` : ''}
-    </nav></section><section class="stepv" id="stepv"></section></div>`;
+    </nav></section><div class="split" data-split title="Drag to resize · double-click to reset"><button class="ghost" data-fold="left" title="${S.fold === 'code' ? 'Show the code' : 'Hide this side: the code gets the whole width'}">◀</button><button class="ghost" data-fold="code" title="${S.fold === 'left' ? 'Show the left side' : 'Hide the code: the picture gets the whole width'}">▶</button></div><section class="stepv" id="stepv"></section></div>`;
   $('#view').classList.add('flowv');
   await Promise.all([left === 'map' && drawDiagram($('#dgm'), r), left === 'sys' && drawSystem(), cur && renderStep(cur, flat)]);
   for (const [q, t, l] of keep) if ($(q) && t != null) { $(q).scrollTop = t; $(q).scrollLeft = l; }
@@ -574,14 +578,16 @@ async function renderStep(cur, flat) {
   const nav = `<div class="stepnav"><button class="ghost" ${k ? `data-step="${flat[k - 1].pi}.${flat[k - 1].si}"` : 'disabled'}>Back</button><span class="muted">${k + 1} of ${flat.length}</span>${k < flat.length - 1 ? `<button data-step="${flat[k + 1].pi}.${flat[k + 1].si}">Next step</button>` : '<a class="btn" href="#/todo">Go to To do</a>'}</div>`;
   // a task's risks (from the agent's notes) show on the first step of that task
   const taskRisks = cur.si === 0 && p.task && ps.findIndex(x => x.task === p.task) === cur.pi ? p.task.risks ?? [] : [];
-  const risks = cur.si === 0 && p.f ? [...new Set([...taskRisks, p.f.risk, ...staticRisks(p.f.facts)].filter(Boolean))] : [];
+  // each risk says who raised it: the notes (the agent's, or Claude's from the code), Claude's summary, or diffmap's own reading of the code (no AI)
+  const seenR = new Set(), risks = cur.si === 0 && p.f ? [...taskRisks.map(t => [t, notesSrc()]), [p.f.risk, 'summary'], ...staticRisks(p.f.facts).map(t => [t, 'code'])]
+    .filter(([t]) => t && !seenR.has(t) && seenR.add(t)) : [];
   $('#stepv').innerHTML = `
     <div class="stephead"><h2>${esc(u.name)}</h2><span class="st st-${u.change ?? 'unchanged'}">${u.change ?? 'unchanged'}</span>${svcOf(u.file) ? svcChip(svcOf(u.file)) : ''}<a class="loc" data-file="${esc(u.file)}" data-line="${u.at ?? u.start}">${esc(u.file)}:${u.at ?? u.start}</a></div>
     <div class="usum">${sayMark(u)}${esc(say(u))}</div>
     ${from.length || to.length ? `<div class="nbrs">${from.length ? `<span class="muted">Called by</span> ${from.slice(0, 4).map(x => link(x.id)).join(', ')}` : ''}${from.length && to.length ? ' <span class="arr">·</span> ' : ''}${to.length ? `<span class="muted">Calls</span> ${to.slice(0, 5).map(link).join(', ')}` : ''}</div>` : ''}
-    <div id="stepcode"><div class="muted">Loading code…</div></div>
+    ${fileBar(u.file, u.at ?? u.start)}<div id="stepcode"><div class="muted">Loading code…</div></div>
     <div class="muted codehint">${wordsSwitch()}<span>Hover a line to see it in words; W shows all of it in words. Ctrl+click a name to go to it.</span></div>
-    ${risks.length ? `<div class="risks"><b>What can break it</b><ul>${risks.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+    ${risks.length ? `<div class="risks"><b>What can break it</b><ul>${risks.map(([x, src]) => `<li>${srcTag(src)} ${esc(x)}</li>`).join('')}</ul></div>` : ''}
     ${cur.si === 0 && p.f?.ai ? `<details class="more pathmore"><summary>What this whole path does</summary><div class="pathsum">${esc(p.f.ai)}</div></details>` : ''}${nav}`;
   const fd = await fileData(u.file).catch(() => null), range = fd?.unitRows[u.id];
   if (S.stepId !== cur.id) return; // another step was picked while this one loaded
@@ -649,7 +655,7 @@ async function codeHtml(rows, lang, effects, shorts, path, snipLint) {
     const fx = effectOf(r, effects);
     let lt = r.t !== '-' && r.n ? (snipLint ?? S.lint.get(path))?.[r.n]?.filter(x => !isIgnored({ ...x, path })) : null;
     if (lt && !lt.length) lt = null;
-    return `<div class="ln t${r.t === ' ' ? 's' : r.t === '+' ? 'a' : 'd'}${fx ? ' fxl fx-' + fx.cls : ''}${lt ? ' haslint' : ''}"${r.i != null ? ` data-i="${r.i}"` : ''}><span class="no">${r.o ?? ''}</span><span class="no">${r.n ?? ''}</span><span class="mk">${r.t === ' ' ? '' : r.t}</span><span class="src">${markCuts(lines[i] ?? '', r.cut)}</span>${lt ? lt.map(x => `<span class="linttag ${x.tool}" title="${esc(x.message)}">${TOOLMK[x.tool] ?? '⚠'} ${esc(x.rule)}</span>`).join('') : ''}${fx ? `<span class="fxtag">${esc(fx.tag)}</span>` : ''}</div>${lt ? `<div class="en lintmsg">${lt.map(x => `<div><span class="enmk">${TOOLMK[x.tool] ?? '⚠'}</span><span class="lmsg"><b>${esc(TOOLS[x.tool] ?? x.tool)}:</b> ${esc(x.message)}</span>${fixBtn({ ...x, path, line: r.n })}</div>`).join('')}</div>` : ''}`;
+    return `<div class="ln t${r.t === ' ' ? 's' : r.t === '+' ? 'a' : 'd'}${fx ? ' fxl fx-' + fx.cls : ''}${lt ? ' haslint' : ''}"${r.i != null ? ` data-i="${r.i}"` : ''}><span class="no">${r.o ?? ''}</span><span class="no">${r.n ?? ''}</span><span class="mk">${r.t === ' ' ? '' : r.t}</span><span class="src">${markCuts(lines[i] ?? '', r.cut)}</span>${lt ? lt.map(x => `<span class="linttag ${x.tool}" title="${esc(x.message)}">${TOOLMK[x.tool] ?? '⚠'} ${esc(x.rule)}</span>`).join('') : ''}${fx ? `<span class="fxtag">${esc(fx.tag)}</span>` : ''}</div>${lt ? `<div class="en lintmsg">${lt.map(x => `<div><span class="enmk">${TOOLMK[x.tool] ?? '⚠'}</span><span class="lmsg">${srcTag(x.tool)} ${esc(x.message)}</span>${fixBtn({ ...x, path, line: r.n })}</div>`).join('')}</div>` : ''}`;
   }).join('')}</div>`;
 }
 const foldHtml = (key, sig, what, n, changed) => `<div class="fold ${changed ? 'changed' : ''}" data-open="${esc(key)}" title="click to show the code">
@@ -733,6 +739,16 @@ const TOOLS = { eslint: 'Lint (project ESLint)', biome: 'Lint (Biome)', tsc: 'Ty
 // Claude's hits: a written rule, or one of the common risks it checks on every change
 const CLAUDE_TOOLS = new Set(['rules', 'risk', 'you']), claudeTool = h => /^risk: /.test(h.rule) ? 'risk' : /^you: /.test(h.rule) ? 'you' : 'rules';
 const TOOLMK = { rules: '✎', risk: '⚠', you: '◉', jscpd: '⧉', semgrep: '⛨', knip: '∅', tsc: 'T' };
+// who raised a finding or a risk, on every one: AI (Claude), a linter, a scanner, the agent's notes, or diffmap's code analysis (no AI)
+const SRC = {
+  eslint: ['lint', 'Linter · ESLint'], biome: ['lint', 'Linter · Biome'], knip: ['lint', 'Unused code · Knip'], jscpd: ['lint', 'Copy-paste · jscpd'],
+  tsc: ['types', 'Type checker · tsc'], semgrep: ['sec', 'Security scan · Semgrep'],
+  rules: ['ai', 'AI · Claude, written rules'], risk: ['ai', 'AI · Claude, common risks'], you: ['ai', 'AI · Claude, how you review'], summary: ['ai', 'AI · Claude summary'],
+  notes: ['notes', "Agent's notes"], notesai: ['ai', 'AI · Claude, notes from the code'], code: ['code', 'Code analysis · no AI'],
+};
+const srcTag = k => { const [c, t] = SRC[k] ?? ['code', k]; return `<span class="srctag src-${c}" title="Where this came from">${esc(t)}</span>`; };
+// the notes: the agent's own (its /diffmap-notes or a copy of its chat), or diffmap's Claude reading the code when the agent left none
+const notesSrc = () => S.review?.notes?.writtenBy === 'diffmap' ? 'notesai' : 'notes';
 const WHY = {
   noExplicitAny: '`any` turns off type checks for this value. Wrong data can then pass through with no error.',
   useConst: 'The value never changes. `const` tells the reader that, and stops a change by mistake later.',
@@ -811,7 +827,7 @@ function renderTodo() {
     fs.forEach(f => (byRule[f.rule] ??= []).push(f));
     return Object.entries(byRule).sort((a, b) => b[1].length - a[1].length).map(([rule, fs]) => {
       const f0 = fs[0], why = WHY[rule] ?? TOOLWHY[f0.tool] ?? '';
-      return `<div class="chk"><div class="chkh"><span class="linttag ${f0.tool}">${TOOLMK[f0.tool] ?? '⚠'} ${esc(rule)}</span> <b>${fs.length}×</b>
+      return `<div class="chk"><div class="chkh"><span class="linttag ${f0.tool}">${TOOLMK[f0.tool] ?? '⚠'} ${esc(rule)}</span>${srcTag(f0.tool)} <b>${fs.length}×</b>
         ${BIG.has(rule) ? '<span class="bigtag" title="The fix may change many lines. It can be out of scope for this change.">big change</span>' : ''}
         <span class="spacer"></span><button class="ghost fixbtn" data-ignorerule="${FIXES.push(f0) - 1}" title="Hide every ${esc(rule)} finding on this branch">Ignore all</button></div>
         ${why ? `<div class="why">${md(why)}</div>` : ''}
@@ -823,7 +839,7 @@ function renderTodo() {
   const sevOf = f => f.severity ?? 'medium', SEVN = { high: 'serious', medium: 'wrong behaviour' };
   const claudeHtml = fs => {
     const big = fs.filter(f => !minor(f)), low = fs.filter(minor);
-    return big.map(f => `<div class="chk"><div class="chkh">${f.tool === 'you' && sevOf(f) === 'low' ? '<span class="sev">look here</span>' : `<span class="sev ${sevOf(f)}">${SEVN[sevOf(f)] ?? 'look here'}</span>`}<span class="linttag ${f.tool}">${TOOLMK[f.tool] ?? '⚠'} ${esc(f.rule.replace(/^(risk|you): /, ''))}</span></div>${snip(f)}</div>`).join('')
+    return big.map(f => `<div class="chk"><div class="chkh">${f.tool === 'you' && sevOf(f) === 'low' ? '<span class="sev">look here</span>' : `<span class="sev ${sevOf(f)}">${SEVN[sevOf(f)] ?? 'look here'}</span>`}<span class="linttag ${f.tool}">${TOOLMK[f.tool] ?? '⚠'} ${esc(f.rule.replace(/^(risk|you): /, ''))}</span>${srcTag(f.tool)}</div>${snip(f)}</div>`).join('')
       + (low.length ? `<details class="more"><summary>${low.length} minor: style, written rules, or a problem the code already had before this change</summary>${group(low)}</details>` : '');
   };
   const stat = all.filter(f => !CLAUDE_TOOLS.has(f.tool)), rules = all.filter(f => CLAUDE_TOOLS.has(f.tool));
@@ -845,8 +861,8 @@ function renderTodo() {
     <section><h2>Static checks${stat.length ? ` <span class="cnt">${stat.length}</span>` : ''}</h2>
       ${stat.length ? group(stat) : c.state === 'running' ? '<div class="muted">Running…</div>' : '<div class="ok">✓ No problems found.</div>'}
       <details class="more"><summary>Which tools ran</summary><ul class="ran">${ran}</ul>${c.uses?.length ? `<div class="muted">The project's own settings win over diffmap's: ${c.uses.map(u => `<code>${esc(u)}</code>`).join(', ')}.</div>` : ''}</details></section>
-    ${n?.questions?.length ? `<section><h2>Questions to answer</h2><ul class="qs">${n.questions.map(q => `<li>${linkFiles(q, r)}</li>`).join('')}</ul></section>` : ''}
-    ${n?.decisions?.length ? `<section><h2>Choices the agent made for you</h2><div class="decs">${n.decisions.map(d => `<div class="dec"><b>${esc(d.chose)}</b>${d.instead ? ` <span class="muted">instead of</span> ${esc(d.instead)}` : ''}${d.why ? `<div class="muted">${linkFiles(d.why, r)}</div>` : ''}${d.file ? `<a data-file="${esc(d.file)}">${esc(d.file)}</a>` : ''}</div>`).join('')}</div></section>` : ''}
+    ${n?.questions?.length ? `<section><h2>Questions to answer ${srcTag(notesSrc())}</h2><ul class="qs">${n.questions.map(q => `<li>${linkFiles(q, r)}</li>`).join('')}</ul></section>` : ''}
+    ${n?.decisions?.length ? `<section><h2>Choices the agent made for you ${srcTag(notesSrc())}</h2><div class="decs">${n.decisions.map(d => `<div class="dec"><b>${esc(d.chose)}</b>${d.instead ? ` <span class="muted">instead of</span> ${esc(d.instead)}` : ''}${d.why ? `<div class="muted">${linkFiles(d.why, r)}</div>` : ''}${d.file ? `<a data-file="${esc(d.file)}">${esc(d.file)}</a>` : ''}</div>`).join('')}</div></section>` : ''}
     ${nIgn ? `<details class="more ignd"><summary>${nIgn} ignored on this branch</summary><ul>${[...ignored()].map(k => { const [tool, rule, path, at] = k.split('|'); return `<li><span class="muted">${esc(TOOLS[tool] ?? tool)}</span> ${esc(rule.replace(/^(risk|you): /, ''))} ${path ? `<span class="muted">· ${esc(path)}${/^d+$/.test(at) ? ':' + at : ''}</span>` : '<span class="muted">· everywhere</span>'} <a data-unignore="${esc(k)}">show again</a></li>`; }).join('')}</ul><a data-unignore>Show all again</a></details>` : ''}</div>`;
 }
 async function runRulesCheck() {
@@ -1263,7 +1279,6 @@ function io(sig) {
 async function drawSystem() {
   let el = $('#sys'), tool = $('#systool');
   if (!el) return;
-  $('.fp')?.classList.toggle('sys-wide', !!S.sysWide);
   // only the newest draw lands: fast clicks (mode, box, branch) start several, and an older one must never paint over a newer one
   const mine = S.sysSeq = (S.sysSeq ?? 0) + 1;
   if (!el.querySelector('svg')) el.innerHTML = '<div class="muted sysload">Drawing the map…</div>';
@@ -1272,7 +1287,7 @@ async function drawSystem() {
   if (mine !== S.sysSeq || !$('#sys')) return;
   el = $('#sys'); tool = $('#systool'); // the page may have been redrawn meanwhile
   const fu = focus && g.nodes?.find(n => n.id === focus);
-  tool.innerHTML = `<span class="seg"><button class="ghost${tech ? '' : ' on'}" data-sysmode="plain">Plain words</button><button class="ghost${tech ? ' on' : ''}" data-sysmode="tech">Technical</button></span><button class="ghost" data-syswide title="Use the whole width (hides the code)">${S.sysWide ? '⤡ Narrow' : '⤢ Wider'}</button>
+  tool.innerHTML = `<span class="seg"><button class="ghost${tech ? '' : ' on'}" data-sysmode="plain">Plain words</button><button class="ghost${tech ? ' on' : ''}" data-sysmode="tech">Technical</button></span><button class="ghost" data-syswide title="Use the whole width (hides the code)">${S.fold === 'code' ? '⤡ Narrow' : '⤢ Wider'}</button><button class="ghost${S.sysFit ? ' on' : ''}" data-sysfit title="Shrink the whole map to fit this pane (off: real size, scroll to move)">⛶ Fit</button>
     <span class="muted">${fu ? `Around <b>${esc(tech ? fu.name : human(fu.name.split('.').pop()))}</b> · 2 up, 2 down · <a data-file="${esc(fu.file)}"${fu.state === 'removed' ? '' : ` data-line="${fu.line}"`}>open its file →</a> · <a data-sysfocus="">← back to the change</a>` : `2 up (who calls it), 2 down (what it calls) · click a box to centre on it${g.left ? ` · <b>${g.left} more changed function${g.left > 1 ? 's' : ''} not drawn</b>: click one in Every step to centre on it` : ''}`}</span>`;
   if (g.error || !g.nodes?.length) { el.innerHTML = `<div class="muted">${esc(g.error ?? 'No functions to draw.')}</div>`; return; }
   // before / after / diff: the same map at the base commit, now, or both with what was added (green), removed (red, dashed) and changed (blue)
@@ -1374,7 +1389,11 @@ async function drawSystem() {
   el = $('#sys'); tool = $('#systool'); // the page may have been redrawn meanwhile
   el.innerHTML = svg;
   // never shrink the text below ~70%: a big map scrolls instead
-  const vb = el.querySelector('svg')?.viewBox?.baseVal; if (vb?.width) el.querySelector('svg').style.minWidth = Math.round(Math.min(vb.width, Math.max(el.clientWidth, vb.width * 0.72))) + 'px';
+  const sv = el.querySelector('svg'), vb = sv?.viewBox?.baseVal;
+  // Fit: the whole map in the pane, however small the text gets
+  if (sv && S.sysFit) Object.assign(sv.style, { width: '100%', height: '100%', maxWidth: '100%', minWidth: '0' });
+  else if (vb?.width) sv.style.minWidth = Math.round(Math.min(vb.width, Math.max(el.clientWidth, vb.width * 0.72))) + 'px';
+  el.classList.toggle('fit', !!S.sysFit);
   el.querySelectorAll('g.node').forEach(n => {
     const m = /flowchart-(s\d+)-\d+$/.exec(n.id), id = m && clicks[m[1]];
     if (!id) return;
@@ -1395,11 +1414,45 @@ async function showSysCode(n) {
   if (fd.error) { v.innerHTML = head + `<div class="empty">${esc(fd.error)}</div>`; return; }
   const b = fd.blocks?.find(b => b.unit === n.id);
   const rows = b ? fd.rows.slice(b.from, b.to + 1) : fd.rows.filter(r => r.t !== '-' && r.n >= n.line && r.n < n.line + 40);
-  v.innerHTML = head + await codeHtml(rows, fd.lang, fd.effects, fd.shorts, fd.path);
+  v.innerHTML = head + fileBar(n.file, n.line) + await codeHtml(rows, fd.lang, fd.effects, fd.shorts, fd.path);
+}
+// ---------- Settings → Static check rules: tools on/off and rules never reported, for every repo (saved in config.json) ----------
+const TOOL_SAYS = { eslint: 'ESLint (the project\'s own, local worktrees)', biome: 'Biome lint', semgrep: 'Semgrep security rules', jscpd: 'jscpd copy-paste', tsc: 'tsc type errors (local worktrees)', knip: 'Knip unused files and exports (local worktrees)' };
+async function openChecksCfg() {
+  const c = await api('/api/checks-config').catch(e => alert(e.message));
+  if (!c) return;
+  $('#top details.settings')?.removeAttribute('open');
+  let d = $('#checkscfg'); if (!d) { d = document.createElement('dialog'); d.id = 'checkscfg'; document.body.append(d); }
+  d.innerHTML = `<form method="dialog"><h3>Static check rules</h3><p class="muted">For every repo. Saving checks the open change again.</p>
+    <fieldset><legend>Tools that run</legend>${c.tools.map(t => `<label><input type="checkbox" name="tool" value="${t}" ${c.off.includes(t) ? '' : 'checked'}> ${esc(TOOL_SAYS[t] ?? t)}</label>`).join('')}</fieldset>
+    <label class="skipl">Rules you never want to see, one a line<textarea name="skip" rows="7" placeholder="noExplicitAny&#10;lint/complexity/noForEach&#10;jscpd">${esc(c.skip.join('\n'))}</textarea></label>
+    <p class="muted">The rule name is the grey tag on a finding in To do. "noExplicitAny" also matches "lint/suspicious/noExplicitAny". To hide a rule on one branch only, use Ignore all in To do.</p>
+    <div class="dlgbtns"><button value="cancel" class="ghost">Cancel</button><button value="save" data-savechecks>Save and check again</button></div></form>`;
+  d.showModal();
+}
+async function saveChecksCfg() {
+  const f = $('#checkscfg form');
+  const off = [...f.querySelectorAll('input[name=tool]')].filter(i => !i.checked).map(i => i.value);
+  const skip = f.skip.value.split('\n').map(s => s.trim()).filter(Boolean);
+  try { await api('/api/checks-config', {}, { method: 'POST', body: JSON.stringify({ off, skip }) }); } catch (e) { return alert('Could not save: ' + e.message); }
+  $('#checkscfg').close(); S.files.clear(); await loadReview(); route(true);
+}
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-checkscfg]')) return openChecksCfg();
+  if (e.target.closest('[data-savechecks]')) { e.preventDefault(); return saveChecksCfg(); }
+});
+// the file the code below comes from, on top of it: folder, then the file name in bold. Click: the whole file
+function fileBar(file, line) {
+  const i = file.lastIndexOf('/');
+  return `<a class="filebar" data-file="${esc(file)}" data-line="${line}" title="Open the whole file"><span class="fdir"><bdi dir="ltr">${esc(file.slice(0, i + 1))}</bdi></span><b>${esc(file.slice(i + 1))}</b><span class="muted">:${line}</span></a>`;
 }
 document.addEventListener('click', e => {
   const sw = e.target.closest('[data-syswhen]'); if (sw) { S.sysWhen = sw.dataset.syswhen; return drawSystem(); }
-  if (e.target.closest('[data-syswide]')) { S.sysWide = !S.sysWide; $('.fp')?.classList.toggle('sys-wide', S.sysWide); return drawSystem(); }
+  if (e.target.closest('[data-syswide]')) return setFold(S.fold === 'code' ? '' : 'code');
+  if (e.target.closest('[data-sysfit]')) { S.sysFit = !S.sysFit; store.set('sysFit', S.sysFit); return drawSystem(); }
+  const fb = e.target.closest('[data-fold]');
+  // ◀ hides the left side, ▶ hides the code; the same arrow on the folded side brings it back
+  if (fb) { const k = fb.dataset.fold, back = k === 'left' ? 'code' : 'left'; return setFold(S.fold === back ? '' : S.fold === k ? '' : k); }
   const m = e.target.closest('[data-sysmode]'); if (m) { S.sysMode = m.dataset.sysmode; store.set('sysMode', S.sysMode); return drawSystem(); }
   const f = e.target.closest('[data-sysfocus]'); if (f) { S.sysFocus = ''; return drawSystem(); }
 });
@@ -1414,4 +1467,26 @@ setInterval(() => {
 }, 5 * 60_000);
 
 // the map is sized to its pane when drawn: redraw it when the window changes size
+// ---------- the Flow page split: fold either side, drag the bar between them ----------
+S.fold = store.get('fold', ''); S.lw = store.get('lw', 0); S.sysFit = store.get('sysFit', false);
+// the pictures are drawn for their pane's size: redraw them once it changed
+function redrawPanes() { if ($('.fp.show-sys #sys svg')) drawSystem(); if ($('.fp.show-map #dgm svg')) drawDiagram($('#dgm'), S.review).then(markDiagram); }
+function setFold(f) {
+  S.fold = f; store.set('fold', f);
+  const fp = $('.fp'); if (!fp) return;
+  fp.classList.remove('fold-left', 'fold-code'); if (f) fp.classList.add('fold-' + f);
+  $('[data-fold="left"]')?.setAttribute('title', f === 'code' ? 'Show the code' : 'Hide this side: the code gets the whole width');
+  $('[data-fold="code"]')?.setAttribute('title', f === 'left' ? 'Show the left side' : 'Hide the code: the picture gets the whole width');
+  redrawPanes();
+}
+document.addEventListener('mousedown', e => {
+  const bar = e.target.closest('[data-split]');
+  if (!bar || e.target.closest('button') || e.button !== 0) return;
+  const fp = bar.closest('.fp'); if (!fp || S.fold) return;
+  e.preventDefault(); document.body.classList.add('dragging');
+  const move = ev => { const r = fp.getBoundingClientRect(); S.lw = Math.round(Math.max(240, Math.min(r.width - 300, ev.clientX - r.left))); fp.style.setProperty('--lw', S.lw + 'px'); };
+  const up = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', up); document.body.classList.remove('dragging'); store.set('lw', S.lw); redrawPanes(); };
+  addEventListener('mousemove', move); addEventListener('mouseup', up);
+});
+document.addEventListener('dblclick', e => { if (!e.target.closest('[data-split]') || e.target.closest('button')) return; S.lw = 0; store.set('lw', 0); $('.fp')?.style.removeProperty('--lw'); redrawPanes(); });
 addEventListener('resize', () => { clearTimeout(S.sysRz); S.sysRz = setTimeout(() => { if ($('.fp.show-sys #sys svg')) drawSystem(); }, 250); });
