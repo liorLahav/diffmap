@@ -203,3 +203,13 @@ test('unit.at is the declaration line, after its JSDoc', () => {
   assert.equal(u.start, 3);
   assert.equal(u.at, 6);
 });
+
+test('in-memory stores and repositories count as data', () => {
+  const svc = parseFile('p.ts', `export class PayoutsService {\n  pay(id: string) { return MockPayoutsDB.append({ id }); }\n  list(w: string) { return MockPayoutsDB.byWorker(w); }\n}\n`);
+  const f = (n: string, i: FileInfo) => i.units.find(u => u.name === n)!.facts.filter(x => x.kind === 'db').map(x => `${x.target}:${x.op}`);
+  assert.deepEqual(f('PayoutsService.pay', svc), ['Payouts:write']);
+  assert.deepEqual(f('PayoutsService.list', svc), ['Payouts:read']);
+  const repo = parseFile('r.ts', `export class InMemoryGigRepository {\n  private gigs = [];\n  byCity(c: string) { return this.gigs.filter(g => g.city === c); }\n  save(g) { this.gigs.push(g); }\n}\n`);
+  assert.deepEqual(f('InMemoryGigRepository.byCity', repo), ['Gig:read']);
+  assert.deepEqual(f('InMemoryGigRepository.save', repo), ['Gig:write']);
+});

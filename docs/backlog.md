@@ -127,10 +127,6 @@ Cut: embeddings, ML clustering, a graph database. Call graph + names + one Claud
 - Done: a Python (or Go) service in a monorepo gets boxes too: its routes, functions and calls. Today the analyzer reads only JS/TS, so a Python service shows as an empty frame or not at all.
 - Size: L.
 
-### 21. System map: missing data boxes (from QA)
-- Done: every DB read/write a function does shows as a data box. Some ORM calls (custom repositories, query builders across files) are missed by the analyzer's DB facts.
-- Size: M.
-
 ### 23. System map: nested services (from QA)
 - Done: a service inside another (`services/users/plugins/audit`) draws inside its parent's frame, not as a sibling. Check first whether siblings read better.
 - Size: S.

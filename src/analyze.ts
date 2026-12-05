@@ -257,7 +257,12 @@ function scan(node: Node, u: Unit, ctx: ClassCtx | undefined, isMig: boolean) {
       for (const f of sqlFacts(d.getText(), d.getStartLineNumber())) add(f);
     } else if (BRANCH.has(k)) u.branching = true;
   });
+  // a repository / store class with no ORM call inside (in-memory, mock, or a wrapper we can't see into) is still the data layer
+  const store = ctx && u.kind === 'method' && !/constructor$/.test(u.name) && STORE.exec(ctx.name);
+  if (store && !u.facts.some(f => f.kind === 'db')) add({ kind: isMig ? 'migration' : 'db', target: store[1], op: opOf(u.name.split('.').pop()!), line: u.at ?? u.start });
 }
+// InMemoryGigRepository, MockPayoutsDB, UserStore -> Gig, Payouts, User
+const STORE = /^(?:InMemory|Mock|Fake|Memory)?([A-Z]\w*?)(?:Repository|Repo|Dao|Store|DB|Db|Database)$/;
 
 function rawOf(ex: Node): RawCall | undefined {
   if (Node.isIdentifier(ex)) return { ident: ex.getText() };
@@ -298,7 +303,7 @@ const HTTP_VERB = /^(get|post|put|patch|delete|head|options|all)$/;
 const PRISMA_OPS = /^(findUnique|findUniqueOrThrow|findFirst|findFirstOrThrow|findMany|create|createMany|createManyAndReturn|update|updateMany|upsert|delete|deleteMany|count|aggregate|groupBy)$/;
 const DB_OPS = /^(get|list|all|find\w*|create|insert\w*|save|update\w*|upsert|delete\w*|remove|softDelete|softRemove|restore|count\w*|aggregate|exist\w*|increment|decrement|bulkCreate|bulkWrite|destroy|insertMany|createQueryBuilder|query|preload)$/;
 const JS_GLOBALS = new Set(['Object', 'Array', 'Promise', 'JSON', 'Math', 'Date', 'Reflect', 'Number', 'String', 'Map', 'Set', 'Symbol', 'Buffer', 'Error', 'Intl', 'URL', 'RegExp', 'BigInt', 'Boolean', 'Proxy', 'WeakMap', 'WeakSet', 'Test']);
-const opOf = (m: string) => /^(find|get|list|all|count|aggregate|group|select|exist|first|pluck|query|createQueryBuilder)/i.test(m) ? 'read' : 'write';
+const opOf = (m: string) => /^(find|get|list|all|count|aggregate|group|select|exist|first|pluck|query|createQueryBuilder|search|has|load|read|fetch|filter|where|lookup|peek)/i.test(m) || /^by[A-Z]/.test(m) ? 'read' : 'write';
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 // ponytail: name-based heuristics (no type checker). Ceiling: a user class with e.g. static `create()` reads as a DB model; upgrade = ts type checker.
@@ -347,8 +352,11 @@ export function callFact(call: import('ts-morph').CallExpression, ctx?: ClassCtx
     m = /getRepository\((\w+)\)$/.exec(parts.slice(0, -1).join('.'));
     if (m) return F('db', m[1], opOf(method));
     if (/^(manager|entityManager|em)$/i.test(obj) && args[0] && /^[A-Z]\w*$/.test(a0)) return F('db', a0, opOf(method));
-    if (parts.length === 2 && /^[A-Z]/.test(obj) && !JS_GLOBALS.has(obj) && obj !== ctx?.name) return F('db', obj, opOf(method));
+    if (parts.length === 2 && /^[A-Z]/.test(obj) && !JS_GLOBALS.has(obj) && obj !== ctx?.name) return F('db', STORE.exec(obj)?.[1] ?? obj, opOf(method));
   }
+  // any call on a store object: MockPayoutsDB.append(...), UserStore.byId(...)
+  const st = parts.length === 2 && obj !== ctx?.name ? STORE.exec(obj) : null;
+  if (st && !/Repository|Repo$/.test(obj)) return F('db', st[1], opOf(method));
   if (/^(knex|db|trx|this\.knex|this\.db)$/.test(callee) && s0 && /^[\w.]+$/.test(s0)) {
     const chain = call.getParentWhile(p => Node.isPropertyAccessExpression(p) || Node.isCallExpression(p))?.getText() ?? '';
     return F('db', s0, /\.(insert|update|del|delete|upsert|merge|increment|decrement|truncate)\(/.test(chain) ? 'write' : 'read');
