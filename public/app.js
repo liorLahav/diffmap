@@ -535,7 +535,7 @@ async function renderFlowPage(key) {
   // a live refresh redraws the page: keep where each pane was scrolled
   const keep = ['.paths', '#dgm', '#sys', '#stepv'].map(q => [q, $(q)?.scrollTop, $(q)?.scrollLeft]);
   $('#view').innerHTML = `${about(r)}
-    <div class="fp show-${left}"><section class="lpane">
+    <div class="fp show-${left}${S.fold ? ' fold-' + S.fold : ''}"${S.lw ? ` style="--lw:${S.lw}px"` : ''}><section class="lpane">
       <div class="ltabs"><button class="ghost${left === 'map' ? ' on' : ''}" data-left="map">How it works</button><button class="ghost${left === 'steps' ? ' on' : ''}" data-left="steps">Every step (${flat.length})</button><button class="ghost${left === 'sys' ? ' on' : ''}" data-left="sys" title="The whole system around this change: who calls it, what it calls, what data it touches">System</button></div>
       <div class="lbody lmap">${diagramHtml(r)}</div>
       <div class="lbody lsys"><div class="systool" id="systool"></div><div id="sys" class="diagram"></div></div>
@@ -544,7 +544,7 @@ async function renderFlowPage(key) {
       ${ps.map((p, pi) => p.affected ? '' : (p.task && p.task !== ps[pi - 1]?.task ? `<div class="taskh"><b>${esc(p.task.title)}</b>${p.task.why ? `<span class="muted">${esc(p.task.why)}</span>` : ''}</div>` : '') + pathHtml(p, pi)).join('')}
       ${aff.length ? `<details class="more affd"${(cur && ps[cur.pi].affected) || S.affOpen || !main.length ? ' open' : ''}><summary>${aff.length} old entry point${aff.length > 1 ? 's' : ''} that now run changed code</summary>${ps.map((p, pi) => p.affected ? pathHtml(p, pi) : '').join('')}</details>` : ''}
       ${rest.length ? `<a class="restf" href="#/files/">+ ${rest.length} other changed file${rest.length > 1 ? 's' : ''} (no functions: ${esc([...new Set(rest.map(f => (LAYER[f.layer] ?? LAYER.other)[1]))].join(', '))})</a>` : ''}
-    </nav></section><section class="stepv" id="stepv"></section></div>`;
+    </nav></section><div class="split" data-split title="Drag to resize · double-click to reset"><button class="ghost" data-fold="left" title="${S.fold === 'code' ? 'Show the code' : 'Hide this side: the code gets the whole width'}">◀</button><button class="ghost" data-fold="code" title="${S.fold === 'left' ? 'Show the left side' : 'Hide the code: the picture gets the whole width'}">▶</button></div><section class="stepv" id="stepv"></section></div>`;
   $('#view').classList.add('flowv');
   await Promise.all([left === 'map' && drawDiagram($('#dgm'), r), left === 'sys' && drawSystem(), cur && renderStep(cur, flat)]);
   for (const [q, t, l] of keep) if ($(q) && t != null) { $(q).scrollTop = t; $(q).scrollLeft = l; }
@@ -1263,7 +1263,6 @@ function io(sig) {
 async function drawSystem() {
   let el = $('#sys'), tool = $('#systool');
   if (!el) return;
-  $('.fp')?.classList.toggle('sys-wide', !!S.sysWide);
   // only the newest draw lands: fast clicks (mode, box, branch) start several, and an older one must never paint over a newer one
   const mine = S.sysSeq = (S.sysSeq ?? 0) + 1;
   if (!el.querySelector('svg')) el.innerHTML = '<div class="muted sysload">Drawing the map…</div>';
@@ -1272,7 +1271,7 @@ async function drawSystem() {
   if (mine !== S.sysSeq || !$('#sys')) return;
   el = $('#sys'); tool = $('#systool'); // the page may have been redrawn meanwhile
   const fu = focus && g.nodes?.find(n => n.id === focus);
-  tool.innerHTML = `<span class="seg"><button class="ghost${tech ? '' : ' on'}" data-sysmode="plain">Plain words</button><button class="ghost${tech ? ' on' : ''}" data-sysmode="tech">Technical</button></span><button class="ghost" data-syswide title="Use the whole width (hides the code)">${S.sysWide ? '⤡ Narrow' : '⤢ Wider'}</button>
+  tool.innerHTML = `<span class="seg"><button class="ghost${tech ? '' : ' on'}" data-sysmode="plain">Plain words</button><button class="ghost${tech ? ' on' : ''}" data-sysmode="tech">Technical</button></span><button class="ghost" data-syswide title="Use the whole width (hides the code)">${S.fold === 'code' ? '⤡ Narrow' : '⤢ Wider'}</button><button class="ghost${S.sysFit ? ' on' : ''}" data-sysfit title="Shrink the whole map to fit this pane (off: real size, scroll to move)">⛶ Fit</button>
     <span class="muted">${fu ? `Around <b>${esc(tech ? fu.name : human(fu.name.split('.').pop()))}</b> · 2 up, 2 down · <a data-file="${esc(fu.file)}"${fu.state === 'removed' ? '' : ` data-line="${fu.line}"`}>open its file →</a> · <a data-sysfocus="">← back to the change</a>` : `2 up (who calls it), 2 down (what it calls) · click a box to centre on it${g.left ? ` · <b>${g.left} more changed function${g.left > 1 ? 's' : ''} not drawn</b>: click one in Every step to centre on it` : ''}`}</span>`;
   if (g.error || !g.nodes?.length) { el.innerHTML = `<div class="muted">${esc(g.error ?? 'No functions to draw.')}</div>`; return; }
   // before / after / diff: the same map at the base commit, now, or both with what was added (green), removed (red, dashed) and changed (blue)
@@ -1374,7 +1373,11 @@ async function drawSystem() {
   el = $('#sys'); tool = $('#systool'); // the page may have been redrawn meanwhile
   el.innerHTML = svg;
   // never shrink the text below ~70%: a big map scrolls instead
-  const vb = el.querySelector('svg')?.viewBox?.baseVal; if (vb?.width) el.querySelector('svg').style.minWidth = Math.round(Math.min(vb.width, Math.max(el.clientWidth, vb.width * 0.72))) + 'px';
+  const sv = el.querySelector('svg'), vb = sv?.viewBox?.baseVal;
+  // Fit: the whole map in the pane, however small the text gets
+  if (sv && S.sysFit) Object.assign(sv.style, { width: '100%', height: '100%', maxWidth: '100%', minWidth: '0' });
+  else if (vb?.width) sv.style.minWidth = Math.round(Math.min(vb.width, Math.max(el.clientWidth, vb.width * 0.72))) + 'px';
+  el.classList.toggle('fit', !!S.sysFit);
   el.querySelectorAll('g.node').forEach(n => {
     const m = /flowchart-(s\d+)-\d+$/.exec(n.id), id = m && clicks[m[1]];
     if (!id) return;
@@ -1399,7 +1402,11 @@ async function showSysCode(n) {
 }
 document.addEventListener('click', e => {
   const sw = e.target.closest('[data-syswhen]'); if (sw) { S.sysWhen = sw.dataset.syswhen; return drawSystem(); }
-  if (e.target.closest('[data-syswide]')) { S.sysWide = !S.sysWide; $('.fp')?.classList.toggle('sys-wide', S.sysWide); return drawSystem(); }
+  if (e.target.closest('[data-syswide]')) return setFold(S.fold === 'code' ? '' : 'code');
+  if (e.target.closest('[data-sysfit]')) { S.sysFit = !S.sysFit; store.set('sysFit', S.sysFit); return drawSystem(); }
+  const fb = e.target.closest('[data-fold]');
+  // ◀ hides the left side, ▶ hides the code; the same arrow on the folded side brings it back
+  if (fb) { const k = fb.dataset.fold, back = k === 'left' ? 'code' : 'left'; return setFold(S.fold === back ? '' : S.fold === k ? '' : k); }
   const m = e.target.closest('[data-sysmode]'); if (m) { S.sysMode = m.dataset.sysmode; store.set('sysMode', S.sysMode); return drawSystem(); }
   const f = e.target.closest('[data-sysfocus]'); if (f) { S.sysFocus = ''; return drawSystem(); }
 });
@@ -1414,4 +1421,26 @@ setInterval(() => {
 }, 5 * 60_000);
 
 // the map is sized to its pane when drawn: redraw it when the window changes size
+// ---------- the Flow page split: fold either side, drag the bar between them ----------
+S.fold = store.get('fold', ''); S.lw = store.get('lw', 0); S.sysFit = store.get('sysFit', false);
+// the pictures are drawn for their pane's size: redraw them once it changed
+function redrawPanes() { if ($('.fp.show-sys #sys svg')) drawSystem(); if ($('.fp.show-map #dgm svg')) drawDiagram($('#dgm'), S.review).then(markDiagram); }
+function setFold(f) {
+  S.fold = f; store.set('fold', f);
+  const fp = $('.fp'); if (!fp) return;
+  fp.classList.remove('fold-left', 'fold-code'); if (f) fp.classList.add('fold-' + f);
+  $('[data-fold="left"]')?.setAttribute('title', f === 'code' ? 'Show the code' : 'Hide this side: the code gets the whole width');
+  $('[data-fold="code"]')?.setAttribute('title', f === 'left' ? 'Show the left side' : 'Hide the code: the picture gets the whole width');
+  redrawPanes();
+}
+document.addEventListener('mousedown', e => {
+  const bar = e.target.closest('[data-split]');
+  if (!bar || e.target.closest('button') || e.button !== 0) return;
+  const fp = bar.closest('.fp'); if (!fp || S.fold) return;
+  e.preventDefault(); document.body.classList.add('dragging');
+  const move = ev => { const r = fp.getBoundingClientRect(); S.lw = Math.round(Math.max(240, Math.min(r.width - 300, ev.clientX - r.left))); fp.style.setProperty('--lw', S.lw + 'px'); };
+  const up = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', up); document.body.classList.remove('dragging'); store.set('lw', S.lw); redrawPanes(); };
+  addEventListener('mousemove', move); addEventListener('mouseup', up);
+});
+document.addEventListener('dblclick', e => { if (!e.target.closest('[data-split]') || e.target.closest('button')) return; S.lw = 0; store.set('lw', 0); $('.fp')?.style.removeProperty('--lw'); redrawPanes(); });
 addEventListener('resize', () => { clearTimeout(S.sysRz); S.sysRz = setTimeout(() => { if ($('.fp.show-sys #sys svg')) drawSystem(); }, 250); });

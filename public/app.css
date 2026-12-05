@@ -555,7 +555,23 @@ body.loading::before { opacity: 1; animation: loadbar 1s linear infinite; }
 .fp.show-sys .lsys { display: flex; }
 .fp.show-sys .lmap, .fp.show-sys .paths, .fp:not(.show-sys) .lsys { display: none !important; }
 .fp.show-sys .lsys { flex-direction: column !important; } .systool { flex: none; }
-.flowv .fp.show-sys.sys-wide { grid-template-columns: 1fr; } .fp.show-sys.sys-wide #stepv { display: none; }
+/* the split: left pane | bar | code. Drag the bar (--lw), or fold either side with its arrows */
+.flowv .fp { grid-template-columns: var(--lw, minmax(340px, 42%)) 16px minmax(0, 1fr); gap: 0; }
+.flowv .fp > .lpane { grid-column: 1; } .flowv .fp > .split { grid-column: 2; } .flowv .fp > .stepv { grid-column: 3; min-width: 0; }
+.flowv .fp.fold-code { grid-template-columns: minmax(0, 1fr) 16px 0; } .fp.fold-code > .stepv { display: none; }
+.flowv .fp.fold-left { grid-template-columns: 0 16px minmax(0, 1fr); } .fp.fold-left > .lpane { display: none; }
+.split { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; cursor: col-resize; user-select: none; }
+.split::before { content: ''; position: absolute; width: 2px; height: 40px; border-radius: 2px; background: var(--line); pointer-events: none; }
+.split { position: relative; } .split:hover::before { background: var(--accent); }
+.split button { position: relative; z-index: 1; padding: 2px 3px; font-size: 10px; line-height: 1; cursor: pointer; opacity: .45; }
+.split:hover button { opacity: 1; }
+.fp.fold-left .split, .fp.fold-code .split { cursor: default; }
+.fp.fold-left .split::before, .fp.fold-code .split::before { display: none; }
+body.dragging { cursor: col-resize; user-select: none; } body.dragging iframe, body.dragging svg { pointer-events: none; }
+/* System map fills its pane; Fit shrinks the whole map into it */
+.lsys #sys { flex: 1; min-height: 0; max-height: none; } #sys.fit { overflow: hidden; } #sys.fit svg { display: block; }
+/* narrow window: the two sides stack, no bar to drag */
+@media (max-width: 1000px) { .flowv .fp, .flowv .fp.fold-code, .flowv .fp.fold-left { grid-template-columns: 1fr; } .flowv .fp > .lpane, .flowv .fp > .stepv { grid-column: 1; } .flowv .fp > .split { display: none; } }
 .ignd ul { margin: 6px 0; padding-left: 18px; font-size: 12.5px; } .ignd a { cursor: pointer; color: var(--accent); }
 /* hover a line: Claude is turning this block into pseudo-code */
 .code.psload { position: relative; }
