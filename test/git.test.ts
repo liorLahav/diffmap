@@ -1,0 +1,31 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { collectDiff } from '../src/git.ts';
+
+test('moves are one file, binaries get their real status', async () => {
+  const d = mkdtempSync(join(tmpdir(), 'dm-git-'));
+  const g = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.example', ...a], { cwd: d });
+  g('init', '-q');
+  mkdirSync(join(d, 'src'));
+  const body = Array.from({ length: 30 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n';
+  writeFileSync(join(d, 'src/a.ts'), body);
+  writeFileSync(join(d, 'src/b.ts'), body.replace(/v/g, 'w'));
+  g('add', '.'); g('commit', '-qm', 'base');
+  const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: d }).toString().trim();
+  mkdirSync(join(d, 'lib'));
+  g('mv', 'src/a.ts', 'lib/a.ts');
+  g('mv', 'src/b.ts', 'lib/b.ts');
+  writeFileSync(join(d, 'lib/b.ts'), body.replace(/v/g, 'w').replace('w3 = 3', 'w3 = 33'));
+  writeFileSync(join(d, 'logo.png'), Buffer.from([137, 80, 78, 71, 0, 0, 1, 2]));
+  g('add', '.'); g('commit', '-qm', 'move');
+  const files = await collectDiff(d, { from: base, to: 'HEAD', label: '' });
+  const a = files.get('lib/a.ts')!, b = files.get('lib/b.ts')!;
+  assert.equal(files.has('src/a.ts'), false);
+  assert.deepEqual([a.status, a.from, a.rows!.length, a.rows!.every(r => r.t === ' ')], ['R', 'src/a.ts', 30, true]);
+  assert.deepEqual([b.status, b.from, b.add, b.del], ['R', 'src/b.ts', 1, 1]);
+  assert.deepEqual([files.get('logo.png')!.status, files.get('logo.png')!.binary], ['A', true]);
+});

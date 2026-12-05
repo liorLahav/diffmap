@@ -655,7 +655,7 @@ async function renderFiles(path) {
   $('#view').innerHTML = `<div class="files">
     <div class="flist">${scope}<input id="ffilter" placeholder="Filter files" value="${esc(S.filter)}">${list || `<div class="empty">${files.length || all ? 'No file matches.' : 'No changed files.'}</div>`}</div>
     <div class="fpane">${path ? `
-      <div class="fhead"><span class="path">${esc(path)}</span>${meta ? `<span class="s-${meta.status}">${meta.status}</span><span class="muted">+${meta.add} −${meta.del}</span>` : '<span class="st st-unchanged">unchanged</span>'}
+      <div class="fhead"><span class="path">${esc(path)}</span>${meta ? `<span class="s-${meta.status}">${meta.status}</span><span class="muted">${meta.from ? `moved from ${esc(meta.from)} · ` : ''}+${meta.add} −${meta.del}</span>` : '<span class="st st-unchanged">unchanged</span>'}
         <span class="spacer"></span>${wordsSwitch()}
         ${meta ? `<button class="ghost ${S.fileMode === 'skim' ? 'on' : ''}" data-mode="skim">Skim</button><button class="ghost ${S.fileMode === 'diff' ? 'on' : ''}" data-mode="diff">Full diff</button>` : ''}</div>
       ${inFlow ? `<div class="infl"><a data-step="${inFlow.pi}.${inFlow.si}">See this file in the Flow →</a></div>` : ''}

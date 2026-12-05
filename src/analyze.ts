@@ -421,6 +421,7 @@ export function isCore(u: Unit): boolean {
   return n > 15 || (u.branching && n > 6);
 }
 
+const BIG = 1500, HEAD = 500, CHUNK = 2000;
 export function skim(info: FileInfo | undefined, rows: Row[]): { blocks: Block[]; unitRows: Record<string, [number, number]> } {
   const units = [...(info?.units ?? [])].sort((a, b) => a.start - b.start);
   const regions: { start: number; end: number; unit: Unit; code: boolean }[] = [];
@@ -460,6 +461,18 @@ export function skim(info: FileInfo | undefined, rows: Row[]): { blocks: Block[]
       blocks.push({ code: !trivial && (changed || seg.length <= 2), from: i, to: j, label: `${seg.length} unchanged lines`, changed, hidden: trivial || undefined });
     }
     i = j + 1;
+  }
+  // a huge open block (a big file too large to parse: no units) drew 24k lines at once, ~11s: open the start, fold the rest in chunks
+  for (let b = 0; b < blocks.length; b++) {
+    const x = blocks[b];
+    if (!x.code || x.to - x.from < BIG) continue;
+    const parts: Block[] = [{ ...x, to: x.from + HEAD - 1 }];
+    for (let f = x.from + HEAD; f <= x.to; f += CHUNK) {
+      const t = Math.min(x.to, f + CHUNK - 1), a = rows[f].n ?? rows[f].o, z = rows[t].n ?? rows[t].o;
+      parts.push({ code: false, from: f, to: t, label: `lines ${a}–${z}`, changed: rows.slice(f, t + 1).some(r => r.t !== ' ') });
+    }
+    blocks.splice(b, 1, ...parts);
+    b += parts.length - 1;
   }
   const rowOfN = new Map<number, number>();
   rows.forEach((r, i) => { if (r.n) rowOfN.set(r.n, i); });

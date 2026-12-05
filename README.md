@@ -28,7 +28,7 @@ npm start          # opens http://localhost:4317
 - **Wording:** all summaries (Claude and `/diffmap-notes`) follow ASD-STE100 Simplified Technical English: max 20 words per sentence, active voice, simple words. **Shorten code** (Settings) hides types, decorators, `private readonly`, `as X` casts and long object/array literals behind `⋯` (off by default); hover a `⋯` to see what it hides, click one to show them all.
 - **Settings** (top right): compare to another base, summarize with Claude now or by itself, shorten code.
 - **Flow reader:** click a card: a diagram plus the code in call order (route → service → repository). Changed core logic is shown as code. Helpers, unchanged code, imports and types are folded to one line; click to expand.
-- **Files:** the classic per-file view: a skim view and a full Monaco diff. *All files* lists the whole repo, so you can read code the change never touched.
+- **Files:** the classic per-file view: a skim view and a full Monaco diff. *All files* lists the whole repo, so you can read code the change never touched. A moved file is one file (R, "moved from …"), not a delete and an add. A file too big to parse opens its first 500 lines; the rest are folds of 2000.
 - **Compare to:** empty = merge-base with `main`/`master` plus uncommitted work. A branch name = merge-base with that branch. `a..b` = a commit range.
 - **Live:** refreshes within ~3s while Claude Code is still editing.
 

@@ -20,7 +20,7 @@ const sha1 = (s: string) => createHash('sha1').update(s).digest('hex');
 
 export interface Worktree { path: string; repo: string; branch: string; changes: number; ahead: number }
 export interface Base { from: string; to?: string; label: string }
-export interface DiffFile { path: string; status: 'A' | 'M' | 'D'; add: number; del: number; rows?: Row[]; binary?: boolean }
+export interface DiffFile { path: string; status: 'A' | 'M' | 'D' | 'R'; add: number; del: number; rows?: Row[]; binary?: boolean; /** R: its path before */ from?: string }
 
 const SKIP_DIRS = new Set(['node_modules', 'AppData', 'Application Data', 'anaconda3', 'miniconda3', 'Library', 'OneDrive', 'Music', 'Videos', 'Pictures']);
 
@@ -104,23 +104,42 @@ export async function signature(wt: string, base: Base): Promise<string> {
 
 export async function collectDiff(wt: string, base: Base): Promise<Map<string, DiffFile>> {
   const files = new Map<string, DiffFile>();
-  const [numstat, unified] = await Promise.all([
-    git(wt, ['diff', '--no-renames', '--numstat', ...range(base)]),
-    git(wt, ['diff', '--no-renames', '--no-color', '--no-ext-diff', '-U1000000', ...range(base), '--', '.', ...EXCLUDE]),
+  // -M: a moved file is one file (its old text vs new), not a delete + an add. -z: paths come raw, no quoting
+  const [names, numstat, unified] = await Promise.all([
+    git(wt, ['diff', '-M', '--name-status', '-z', ...range(base)]),
+    git(wt, ['diff', '-M', '--numstat', '-z', ...range(base)]),
+    git(wt, ['diff', '-M', '--no-color', '--no-ext-diff', '-U1000000', ...range(base), '--', '.', ...EXCLUDE]),
   ]);
-  for (const line of numstat.split('\n')) {
-    const m = /^(\S+)\t(\S+)\t(.+)$/.exec(line.trimEnd());
+  // status from git itself (binary and excluded files have no rows to tell it): "M\0path\0" or "R097\0old\0new\0"
+  const ns = names.split('\0');
+  for (let i = 0; i < ns.length - 1;) {
+    const s = ns[i++];
+    if (!s) continue;
+    if (s[0] === 'R' || s[0] === 'C') { const from = ns[i++], p = ns[i++]; files.set(p, { path: p, status: s[0] === 'R' ? 'R' : 'A', from: s[0] === 'R' ? from : undefined, add: 0, del: 0 }); }
+    else { const p = ns[i++]; files.set(p, { path: p, status: s[0] === 'A' ? 'A' : s[0] === 'D' ? 'D' : 'M', add: 0, del: 0 }); }
+  }
+  // "add\tdel\tpath\0", or for a move "add\tdel\t\0old\0new\0"
+  const nm = numstat.split('\0');
+  for (let i = 0; i < nm.length;) {
+    const m = /^(\S+)\t(\S+)\t(.*)$/.exec(nm[i++]);
     if (!m) continue;
-    const p = unquote(m[3]);
-    files.set(p, { path: p, status: 'M', add: +m[1] || 0, del: +m[2] || 0, binary: m[1] === '-' });
+    const p = m[3] || (i++, nm[i++]);
+    const f = files.get(p);
+    if (f) Object.assign(f, { add: +m[1] || 0, del: +m[2] || 0, binary: m[1] === '-' });
   }
   for (const [path, f] of parseUnified(unified)) {
-    const cur = files.get(path) ?? { path, status: 'M', add: 0, del: 0 };
-    files.set(path, { ...cur, status: f.status, rows: f.rows });
+    const cur = files.get(path) ?? { path, status: f.status, add: 0, del: 0 };
+    files.set(path, { ...cur, rows: f.rows });
   }
-  for (const f of files.values()) if (!f.rows && !f.binary) {
-    // noise files are excluded from the big diff; still need A/D status
-    f.status = f.del && !f.add ? 'D' : f.add && !f.del ? 'A' : 'M';
+  // a pure move has no hunks: its rows are the whole file, unchanged
+  for (const f of files.values()) if (f.status === 'R' && !f.rows?.length && !f.binary) {
+    let text = '';
+    if (base.to) text = await tryGit(wt, ['show', `${base.to}:${f.path}`]);
+    else try { text = readFileSync(join(wt, f.path), 'utf8'); } catch { /* gone meanwhile */ }
+    if (!text || text.length > 1_000_000 || text.includes('\0')) continue;
+    const lines = text.replace(/\r/g, '').split('\n');
+    if (lines.at(-1) === '') lines.pop();
+    f.rows = lines.map((s, i) => ({ t: ' ', o: i + 1, n: i + 1, s }));
   }
   if (!base.to) for (const p of await untracked(wt)) {
     let text = '';
@@ -156,6 +175,7 @@ export function parseUnified(text: string): Map<string, { status: 'A' | 'M' | 'D
     if (!cur.hunk) {
       if (line.startsWith('new file mode')) cur.status = 'A';
       else if (line.startsWith('deleted file mode')) cur.status = 'D';
+      else if (line.startsWith('rename to ')) { cur.path = unq(line.slice(10)); out.set(cur.path, cur); } // a pure move has no ---/+++ lines
       else if (line.startsWith('--- ') && line !== '--- /dev/null') cur.path = unq(line.slice(4)).replace(/^a\//, '');
       else if (line.startsWith('+++ ')) {
         if (line !== '+++ /dev/null') cur.path = unq(line.slice(4)).replace(/^b\//, '');

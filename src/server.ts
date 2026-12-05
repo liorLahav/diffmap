@@ -191,7 +191,7 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
     };
   }
   const fileList = [...diff.values()].map(d => ({
-    path: d.path, status: d.status, add: d.add, del: d.del, binary: !!d.binary, loaded: !!d.rows,
+    path: d.path, status: d.status, from: d.from, add: d.add, del: d.del, binary: !!d.binary, loaded: !!d.rows,
     kind: fileKind(d.path, files.get(d.path)), layer: layerOf(d.path, files.get(d.path)),
   }));
   const prN = /^pr:(\d+)$/.exec(baseSpec.trim())?.[1];
@@ -310,7 +310,9 @@ function fileView(r: Review, wt: string, path: string, known = false) {
   for (const u of r.files.get(path)?.units ?? []) for (const f of u.facts) effects[f.line] ??= { kind: f.kind, text: (f.op ? f.op + ' ' : '') + f.target };
   const lint: Record<number, { tool: string; rule: string; message: string; text: string }[]> = {};
   for (const f of [...r.run.findings, ...(rk(r) ? (cache.rules?.[rk(r)!] ?? []).map(h => ({ ...h, tool: h.rule.startsWith('risk: ') ? 'risk' : h.rule.startsWith('you: ') ? 'you' : 'rules' })) : [])]) if (f.path === path) (lint[f.line] ??= []).push({ ...f, text: rows.find(x => x.t !== '-' && x.n === f.line)?.s.trim() ?? '' });
-  return { path, lang, rows, ...sk, effects, lint, shorts: shortenings(path, newText(rows)), status: d?.status ?? 'same', loaded: !!rows.length || !d };
+  // same cap as the analyzer: ts-morph on a 680 KB file took 18s, on every open and every hover
+  const text = newText(rows);
+  return { path, lang, rows, ...sk, effects, lint, shorts: text.length > 400_000 ? [] : shortenings(path, text), status: d?.status ?? 'same', loaded: !!rows.length || !d };
 }
 
 // ---- http ----

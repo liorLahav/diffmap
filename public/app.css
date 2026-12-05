@@ -101,7 +101,7 @@ details.more > summary { cursor: pointer; color: var(--muted); margin: 14px 0 8p
 .flist .fi { display: flex; gap: 6px; padding: 2px 12px; cursor: pointer; font-size: 12.5px; white-space: nowrap; }
 .flist .fi:hover { background: #2c2b24; } .flist .fi.on { background: #3a3830; }
 .flist .fi .nm { overflow: hidden; text-overflow: ellipsis; flex: 1; direction: rtl; text-align: left; }
-.s-A { color: var(--addm); } .s-M { color: #e2c08d; } .s-D { color: var(--delm); }
+.s-A { color: var(--addm); } .s-M { color: #e2c08d; } .s-D { color: var(--delm); } .s-R { color: #a5b4fc; }
 .fpane { overflow: auto; padding: 14px 18px 60px; min-width: 0; }
 .fhead { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
 .fhead .path { font-family: var(--mono); color: var(--bright); }

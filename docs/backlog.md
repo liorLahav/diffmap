@@ -73,7 +73,7 @@ Cut: embeddings, ML clustering, a graph database. Call graph + names + one Claud
 
 ### 9. Noise cut
 - Why: fewer things to look at.
-- Done: renames shown as one "moved" line (`git diff -M`, drop `--no-renames`); "Move repositories into db/" becomes one task with a moved-files list, not 40 add/deletes. Whitespace/format-only changes folded ("formatting only"). Module registration, re-exports, barrel files, DTO-only edits folded into the task as one line each.
+- Done: (renames are one file with status R and "moved from" since QA round 2) "Move repositories into db/" becomes one task with a moved-files list, not 40 add/deletes. Whitespace/format-only changes folded ("formatting only"). Module registration, re-exports, barrel files, DTO-only edits folded into the task as one line each.
 - Size: M. Deps: 2.
 
 ### 10. Real tsconfig paths
@@ -121,14 +121,6 @@ Cut: embeddings, ML clustering, a graph database. Call graph + names + one Claud
 
 ### 19. Open in its own Chromium window
 - Done: on start, open diffmap as an app window (`--app=http://localhost:4317`, no tabs or address bar) in the first Chromium-family browser found: `DIFFMAP_BROWSER` path, else Chromium, Chrome, Edge, Brave (Windows / macOS / Linux paths). Own profile folder next to `config.json` so it opens a separate window even when the browser is already running. Falls back to the default browser; `NO_OPEN=1` still opens nothing. Today: `exec('start …')` in `src/server.ts` listen callback.
-- Size: S.
-
-### 24. Big files (from QA round 2)
-- Done: a 24k-line file opens in Files in under 3s (today 42s, one open block, no folds). Fold long unchanged runs; render lazily.
-- Size: M.
-
-### 25. Renames and binary files (from QA round 2)
-- Done: a renamed file shows as one "moved" line and its functions as unchanged, not delete + add (drop `--no-renames` in git.ts). A committed binary file shows A/D, not always M. Overlaps #9.
 - Size: S.
 
 ### 26. Small UI (from QA round 2)
