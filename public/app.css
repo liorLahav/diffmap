@@ -557,3 +557,4 @@ body.loading::before { opacity: 1; animation: loadbar 1s linear infinite; }
 .code.psload { position: relative; }
 .code.psload::before { content: 'Claude is reading this as pseudo-code…'; position: absolute; top: 2px; right: 8px; z-index: 3; padding: 1px 8px; font: 11px/18px 'Segoe UI', system-ui, sans-serif; color: var(--muted); background: var(--panel); border-radius: 4px; animation: pspulse 1.2s ease-in-out infinite; }
 @keyframes pspulse { 50% { opacity: .45; } }
+.systool .seg { display: inline-flex; gap: 8px; margin-right: 14px; } .systool .dleg { margin-left: 0; }

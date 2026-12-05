@@ -1146,31 +1146,45 @@ async function drawSystem() {
   tool.innerHTML = `<span class="seg"><button class="ghost${tech ? '' : ' on'}" data-sysmode="plain">Plain words</button><button class="ghost${tech ? ' on' : ''}" data-sysmode="tech">Technical</button></span><button class="ghost" data-syswide title="Use the whole width (hides the code)">${S.sysWide ? '⤡ Narrow' : '⤢ Wider'}</button>
     <span class="muted">${fu ? `Around <b>${esc(tech ? fu.name : human(fu.name.split('.').pop()))}</b> · 2 up, 2 down · <a data-sysread="${esc(fu.id)}">read its code →</a> · <a data-sysfocus="">← back to the change</a>` : 'Around this change · 2 up (who calls it), 2 down (what it calls) · click a box to centre on it'}</span>`;
   if (g.error || !g.nodes?.length) { el.innerHTML = `<div class="muted">${esc(g.error ?? 'No functions to draw.')}</div>`; return; }
-  const lines = ['flowchart TD'], clicks = {}, ids = new Map(), extra = new Map();
+  // before / after / diff: the same map at the base commit, now, or both with what was added (green), removed (red, dashed) and changed (blue)
+  const moved = g.nodes.some(n => n.state !== 'same') || g.edges.some(e => e[2] !== 'same');
+  const when = moved ? S.sysWhen ?? 'diff' : 'after';
+  tool.insertAdjacentHTML('afterbegin', moved ? `<span class="seg">${[['before', 'Before'], ['after', 'After'], ['diff', 'Diff']].map(([k, t]) => `<button class="ghost${when === k ? ' on' : ''}" data-syswhen="${k}">${t}</button>`).join('')}</span>` : '');
+  if (moved && when === 'diff') tool.insertAdjacentHTML('beforeend', '<span class="dleg"><span class="lg new">added</span><span class="lg rem">removed</span><span class="lg chg">changed</span><span class="lg same">same</span></span>');
+  const show = st => when === 'diff' || (when === 'before' ? st !== 'added' : st !== 'removed');
+  const lines = ['flowchart TD'], clicks = {}, ids = new Map(), extra = new Map(), links = [], seen = new Set();
+  const link = (l, st) => { if (seen.has(l)) return; seen.add(l); lines.push(l); links.push(when === 'diff' ? st : 'same'); };
   const nid = id => ids.get(id) ?? (ids.set(id, 's' + ids.size), ids.get(id));
   const say1 = n => { const u = S.review.units[n.id]; const t = u ? say(u) : n.doc; return t ? clip(t.split(/(?<=\.)\s/)[0], 9) : ''; };
-  for (const n of g.nodes) {
-    const k = nid(n.id), cls = n.id === focus ? 'focus' : n.change === 'added' ? 'new' : n.change ? 'chg' : 'same';
+  const fkey = f => f.kind + '|' + f.target + '|' + (f.op ?? '');
+  for (const n of g.nodes.filter(n => show(n.state))) {
+    const k = nid(n.id);
+    const cls = n.id === focus ? 'focus' : when === 'diff' ? { added: 'new', removed: 'rem', changed: 'chg', same: 'same' }[n.state] : when === 'before' ? 'same' : n.change === 'added' ? 'new' : n.change ? 'chg' : 'same';
     const label = tech ? `${ML(n.name)}<br/><span class='dcode'>${ML(n.file)}:${n.line}</span>`
       : `${ML(human(n.name.split('.').pop()))}${ROLE(n.file) ? `<br/><span class='dcode'>${ROLE(n.file)}</span>` : ''}${say1(n) ? `<br/><span class='dsay'>${ML(say1(n))}</span>` : ''}`;
     lines.push(`${k}["${label}"]:::${cls}`); clicks[k] = n.id;
-    for (const f of uniqFacts(n.facts)) {
+    // what it touches, then or now: in diff mode a read or route only one side has is added or removed
+    const now = new Set(n.facts.map(fkey)), then = new Set(n.factsBefore.map(fkey));
+    const fs = uniqFacts(when === 'before' ? n.factsBefore : when === 'after' ? n.facts : [...n.facts, ...n.factsBefore]);
+    for (const f of fs) {
+      const st = now.has(fkey(f)) && then.has(fkey(f)) ? 'same' : now.has(fkey(f)) ? 'added' : 'removed';
       if (f.kind === 'route' || f.kind === 'trigger') {
-        // who calls this from outside: a client of the API, or an event
         const client = 'C' + (f.kind === 'trigger' ? 'evt' : /graphql/i.test(f.target) ? 'gql' : 'http');
         if (!extra.has(client)) { extra.set(client, 1); lines.push(`${client}(["${f.kind === 'trigger' ? (tech ? 'Event / job' : 'Something happens') : tech ? (/graphql/i.test(f.target) ? 'GraphQL client' : 'HTTP client') : 'App or website'}"]):::start`); }
         const rk = 'R' + nid('r:' + f.target);
-        if (!extra.has(rk)) { extra.set(rk, 1); lines.push(`${rk}>"${ML(tech ? f.target : 'asks: ' + human(f.target.split(/\s+/).pop()))}"]:::screen`); lines.push(`${client} --> ${rk}`); }
-        lines.push(`${rk} --> ${k}`);
+        if (!extra.has(rk)) { extra.set(rk, 1); lines.push(`${rk}>"${ML(tech ? f.target : 'asks: ' + human(f.target.split(/\s+/).pop()))}"]:::screen`); link(`${client} --> ${rk}`, st); }
+        link(`${rk} --> ${k}`, st);
       } else if (f.kind === 'db' || f.kind === 'http' || f.kind === 'publish') {
         const dk = 'D' + nid(f.kind + ':' + f.target);
         if (!extra.has(dk)) { extra.set(dk, 1); const t = ML(tech ? f.target : f.kind === 'db' ? human(f.target) + ' data' : human(f.target)); lines.push(f.kind === 'db' ? `${dk}[("${t}")]:::data` : f.kind === 'http' ? `${dk}>"${t}"]:::outside` : `${dk}[/"${t}"/]:::outside`); }
-        lines.push(`${k} -- ${f.kind === 'db' ? (f.op === 'write' ? 'writes' : 'reads') : f.kind === 'http' ? 'calls' : 'sends'} --> ${dk}`);
+        link(`${k} -- ${f.kind === 'db' ? (f.op === 'write' ? 'writes' : 'reads') : f.kind === 'http' ? 'calls' : 'sends'} --> ${dk}`, st);
       }
     }
   }
-  for (const [a, b] of g.edges) lines.push(`${nid(a)} --> ${nid(b)}`);
-  const src = [...new Set(lines)].join('\n') + DEFS + '\nclassDef focus fill:#3a2a10,stroke:#f0b429,stroke-width:3px,color:#fff4dc';
+  const shown = new Set(g.nodes.filter(n => show(n.state)).map(n => n.id));
+  for (const [a, b, st] of g.edges) if (shown.has(a) && shown.has(b) && show(st)) link(`${nid(a)} --> ${nid(b)}`, st);
+  links.forEach((st, k) => { if (st === 'removed') lines.push(`linkStyle ${k} stroke:#f85149,stroke-width:2px,stroke-dasharray:6 4`); if (st === 'added') lines.push(`linkStyle ${k} stroke:#3fb950,stroke-width:2.5px`); });
+  const src = lines.join('\n') + DEFS + '\nclassDef focus fill:#3a2a10,stroke:#f0b429,stroke-width:3px,color:#fff4dc';
   try { const { svg } = await mermaid.render('sy' + (++mmId), src); el.innerHTML = svg; }
   catch (e) { el.innerHTML = `<pre class="err">${esc(e.message)}</pre>`; return; }
   const vb = el.querySelector('svg')?.viewBox?.baseVal; if (vb?.width) el.querySelector('svg').style.minWidth = Math.round(Math.min(vb.width * 0.8, Math.max(el.clientWidth, vb.width * 0.45))) + 'px';
@@ -1182,6 +1196,7 @@ async function drawSystem() {
   });
 }
 document.addEventListener('click', e => {
+  const sw = e.target.closest('[data-syswhen]'); if (sw) { S.sysWhen = sw.dataset.syswhen; return drawSystem(); }
   if (e.target.closest('[data-syswide]')) { S.sysWide = !S.sysWide; $('.fp')?.classList.toggle('sys-wide', S.sysWide); return drawSystem(); }
   const m = e.target.closest('[data-sysmode]'); if (m) { S.sysMode = m.dataset.sysmode; store.set('sysMode', S.sysMode); return drawSystem(); }
   const rd = e.target.closest('[data-sysread]'); if (rd) return openUnit(rd.dataset.sysread);

@@ -99,6 +99,24 @@ function cleanNotes(raw: unknown): Notes | undefined {
 }
 const liveSig = async (wt: string, base: Awaited<ReturnType<typeof resolveBase>>) => (await signature(wt, base)) + ':' + readNotes(wt).mtime;
 const newText = (rows: Row[]) => rows.filter(r => r.t !== '-').map(r => r.s).join('\n');
+const oldText = (rows: Row[]) => rows.filter(r => r.t !== '+').map(r => r.s).join('\n');
+// the call graph before the change: every changed file at its base version (from the diff's old lines), added files left out.
+// Units are copied so resolving calls here never touches the live graph. ponytail: built once per review, on first ask
+const befores = new WeakMap<Review, Map<string, Unit>>();
+function beforeGraph(r: Review, wt: string): Map<string, Unit> {
+  const hit = befores.get(r); if (hit) return hit;
+  const files = new Map<string, FileInfo>();
+  for (const [p, f] of r.files) if (!r.diff.has(p)) files.set(p, { ...f, units: f.units.map(u => ({ ...u, calls: [], change: undefined })) });
+  for (const d of r.diff.values()) {
+    if (!d.rows || d.status === 'A' || !isCode(d.path) || NOISE.test(d.path) || isTest(d.path)) continue;
+    const text = oldText(d.rows);
+    if (text.length > 400_000) continue;
+    try { const f = parseFile(d.path, text); files.set(d.path, { ...f, units: f.units.map(u => ({ ...u, calls: [] })) }); } catch { /* unparsable old version: left out */ }
+  }
+  const { byId } = buildFlows(files, new Set());
+  befores.set(r, byId);
+  return byId;
+}
 const rowsText = (rows: Row[]) => rows.map(r => (r.t === ' ' ? '  ' : r.t + ' ') + r.s).join('\n');
 
 async function buildReview(wt: string, baseSpec: string): Promise<Review> {
@@ -350,20 +368,33 @@ createServer(async (req, res) => {
       return v ? send(res, 200, v) : send(res, 404, { error: 'This file is not in this change or the repo.' });
     }
     if (url.pathname === '/api/graph') {
-      // the System map: the whole repo's call graph around the change (or around one function you clicked): who calls it, up to N levels, and what it calls, down to N
+      // the System map: the whole repo's call graph around the change (or around one function you clicked): who calls it, up to N levels, and what it calls, down to N.
+      // Built twice, now and before the change (the base version of each changed file), so the map can show before, after, and the difference between them
       const focus = q.get('focus') ?? '', up = Math.min(4, Number(q.get('up') ?? 2)), down = Math.min(4, Number(q.get('down') ?? 2));
-      const callers = new Map<string, string[]>();
-      for (const u of r.byId.values()) for (const c of u.calls) (callers.get(c) ?? callers.set(c, []).get(c)!).push(u.id);
-      const seeds = focus && r.byId.has(focus) ? [focus] : [...r.byId.values()].filter(u => u.change && (u.kind === 'function' || u.kind === 'method')).map(u => u.id).slice(0, 40);
+      const B = beforeGraph(r, wt), A = r.byId;
+      const has = (id: string) => { const u = A.get(id) ?? B.get(id); return !!u && !isTest(u.file); }; // tests are not part of the system
+      const callers = new Map<string, Set<string>>();
+      for (const g of [A, B]) for (const u of g.values()) for (const c of u.calls) (callers.get(c) ?? callers.set(c, new Set()).get(c)!).add(u.id);
+      const calls = (id: string) => [...new Set([...(A.get(id)?.calls ?? []), ...(B.get(id)?.calls ?? [])])];
+      const gone = [...B.values()].filter(u => !A.has(u.id) && r.diff.has(u.file) && (u.kind === 'function' || u.kind === 'method'));
+      const seeds = focus && has(focus) ? [focus] : [...[...A.values()].filter(u => u.change && (u.kind === 'function' || u.kind === 'method')), ...gone].map(u => u.id).filter(has).slice(0, 40);
       const keep = new Set(seeds);
       const walk = (next: (id: string) => string[], depth: number) => {
         let front = seeds;
-        for (let d = 0; d < depth && keep.size < 70; d++) { front = [...new Set(front.flatMap(next))].filter(id => r.byId.has(id) && !keep.has(id)); front.forEach(id => keep.add(id)); }
+        for (let d = 0; d < depth && keep.size < 70; d++) { front = [...new Set(front.flatMap(next))].filter(id => has(id) && !keep.has(id)); front.forEach(id => keep.add(id)); }
       };
-      walk(id => callers.get(id) ?? [], up); walk(id => r.byId.get(id)?.calls ?? [], down);
-      const nodes = [...keep].map(id => { const u = r.byId.get(id)!; return { id, name: u.name, file: u.file, line: u.start, kind: u.kind, change: u.change, doc: u.doc?.slice(0, 160), facts: u.facts.filter(f => f.kind !== 'migration' && f.kind !== 'schema') }; });
-      const edges = nodes.flatMap(n => r.byId.get(n.id)!.calls.filter(c => keep.has(c) && c !== n.id).map(c => [n.id, c]));
-      return send(res, 200, { focus: focus && r.byId.has(focus) ? focus : '', seeds, nodes, edges });
+      walk(id => [...(callers.get(id) ?? [])], up); walk(calls, down);
+      const facts = (u?: Unit) => u?.facts.filter(f => f.kind !== 'migration' && f.kind !== 'schema') ?? [];
+      const nodes = [...keep].map(id => {
+        const u = A.get(id) ?? B.get(id)!;
+        const state = !B.has(id) ? 'added' : !A.has(id) ? 'removed' : A.get(id)!.change ? 'changed' : 'same';
+        return { id, name: u.name, file: u.file, line: u.start, kind: u.kind, change: A.get(id)?.change, state, doc: u.doc?.slice(0, 160), facts: facts(A.get(id)), factsBefore: facts(B.get(id)) };
+      });
+      const edges = nodes.flatMap(n => calls(n.id).filter(c => keep.has(c) && c !== n.id).map(c => {
+        const now = !!A.get(n.id)?.calls.includes(c), then = !!B.get(n.id)?.calls.includes(c);
+        return [n.id, c, now && then ? 'same' : now ? 'added' : 'removed'];
+      }));
+      return send(res, 200, { focus: focus && has(focus) ? focus : '', seeds, nodes, edges });
     }
     if (url.pathname === '/api/goto') {
       // Ctrl+P: any function, file or DB table in the whole repo, not only the change. A table lists every function that touches it
