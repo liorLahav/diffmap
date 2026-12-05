@@ -24,7 +24,7 @@ export async function git(cwd: string, args: string[]): Promise<string> {
 export const tryGit = (cwd: string, args: string[]) => git(cwd, args).catch(() => '');
 const sha1 = (s: string) => createHash('sha1').update(s).digest('hex');
 
-export interface Worktree { path: string; repo: string; branch: string; changes: number; ahead: number }
+export interface Worktree { path: string; repo: string; branch: string; changes: number; ahead: number; /** the repo's own folder, not an added worktree: never deleted from the page */ main?: boolean }
 export interface Base { from: string; to?: string; label: string }
 export interface DiffFile { path: string; status: 'A' | 'M' | 'D' | 'R'; add: number; del: number; rows?: Row[]; binary?: boolean; /** over BIG_FILE bytes: listed, its text never read */ big?: boolean; /** R: its path before */ from?: string }
 
@@ -52,6 +52,7 @@ export async function scanWorktrees(roots: string[]): Promise<Worktree[]> {
       found.set(path.toLowerCase(), {
         path, repo: basename(resolve(main)),
         branch: /^branch refs\/heads\/(.+)$/m.exec(b)?.[1] ?? 'detached', changes: 0, ahead: 0,
+        ...(path === resolve(main) ? { main: true } : {}),
       });
     }
   }));

@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { exec } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { scanWorktrees, resolveBase, signature, collectDiff, listSource, NOISE, tryGit } from './git.ts';
+import { scanWorktrees, resolveBase, signature, collectDiff, listSource, NOISE, git, tryGit } from './git.ts';
 import type { Worktree, DiffFile } from './git.ts';
 import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, layerOf, isCode, isTest } from './analyze.ts';
 import type { FileInfo, Flow, Row, Block, Unit } from './analyze.ts';
@@ -373,6 +373,17 @@ createServer(async (req, res) => {
       return send(res, 200, { roots: config.roots, worktrees: await getWorktrees(true) });
     }
     const wt = await knownWt(q.get('wt'));
+    if (url.pathname === '/api/worktree/delete' && req.method === 'POST') {
+      // delete a local branch: its worktree folder (uncommitted work goes with it) and the branch. The page asks first
+      const main = /^worktree (.+)$/m.exec(await git(wt, ['worktree', 'list', '--porcelain']))?.[1];
+      const branch = worktrees.find(w => w.path.toLowerCase() === wt.toLowerCase())?.branch;
+      if (!main || resolve(main).toLowerCase() === wt.toLowerCase()) return send(res, 400, { error: "This is the repo's main folder, not a worktree: delete it by hand if you mean it" });
+      if (!branch || /^(main|master)$/.test(branch)) return send(res, 400, { error: `Will not delete the ${branch ?? 'unknown'} branch` });
+      await git(main, ['worktree', 'remove', '--force', wt]);
+      if (branch !== 'detached') await tryGit(main, ['branch', '-D', '--end-of-options', branch]);
+      for (const k of reviews.keys()) if (k.startsWith(wt + '|')) reviews.delete(k); // its review is gone with it
+      return send(res, 200, { roots: config.roots, worktrees: await getWorktrees(true) });
+    }
     const baseSpec = q.get('base') ?? '';
     const key = wt + '|' + baseSpec;
     if (url.pathname === '/api/prs') {

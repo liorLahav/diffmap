@@ -170,7 +170,7 @@ function loadTriage(ws) {
 function renderSide() {
   const item = w => `<div class="wt ${w.path === S.wt && !S.pr ? 'on' : ''}" data-wt="${esc(w.path)}" title="${esc(w.path)}">
       ${w.changes ? `<span class="badge" title="uncommitted files">${w.changes}</span>` : ''}${w.ahead ? `<span class="badge up" title="commits not on main">${w.ahead}↑</span>` : ''}
-      <span class="br">${esc(w.branch)}</span>${triageLine(w)}<div class="p">${esc(w.path)}</div></div>`;
+      ${w.main ? '' : `<a class="delwt" data-delwt="${esc(w.path)}" title="Delete this folder and its branch">✕</a>`}<span class="br">${esc(w.branch)}</span>${triageLine(w)}<div class="p">${esc(w.path)}</div></div>`;
   for (const w of S.wts) if (!S.prs[w.repo]) {
     S.prs[w.repo] = { loading: true };
     api('/api/prs', { wt: w.path }).then(r => { S.prs[w.repo] = r; if (r.me && !S.meLogin) { S.meLogin = r.me; store.set('me', r.me); } if (r.prs?.length || r.error || S.side === 'gh') renderSide(); }).catch(() => { S.prs[w.repo] = { prs: [] }; });
@@ -263,6 +263,19 @@ function switchWt(wt, push) {
   if (push) history.pushState(null, '', wtUrl(wt));
   renderSide();
   return loadReview();
+}
+// delete a local branch: its worktree folder and the branch, after one confirm that says what is lost
+async function deleteWt(wt) {
+  const w = S.wts.find(x => x.path === wt);
+  if (!w) return;
+  const lost = [w.changes ? `${w.changes} uncommitted file${w.changes === 1 ? '' : 's'}` : '', w.ahead ? `${w.ahead} commit${w.ahead === 1 ? '' : 's'} not on main` : ''].filter(Boolean).join(' and ');
+  if (!confirm(`Delete branch "${w.branch}" and its folder?\n${w.path}${lost ? `\n\nThis loses ${lost}.` : ''}`)) return;
+  try {
+    const r = await api('/api/worktree/delete', { wt }, { method: 'POST' });
+    S.roots = r.roots; S.wts = r.worktrees; delete S.triage[wt];
+    if (S.wt === wt) { const next = (S.wts.find(x => x.changes || x.ahead) ?? S.wts[0])?.path; if (next) return switchWt(next, true); S.wt = null; S.review = null; $('#view').innerHTML = ''; }
+    renderSide();
+  } catch (e) { alert('Could not delete: ' + e.message); }
 }
 window.addEventListener('popstate', () => { const wt = new URLSearchParams(location.search).get('wt'); if (wt && wt !== S.wt) switchWt(wt, false); });
 const goFile = (p, line) => go('#/files/' + encodeURIComponent(p) + (line ? '?line=' + line : ''));
@@ -1092,8 +1105,9 @@ document.addEventListener('click', async e => {
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-step],[data-left],[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-saveprompt],[data-prmine],[data-side],[data-notes],[data-pr],[data-ask-repo],[data-ask],[data-chatnew],[data-chatclose],[data-wt],[data-file],[data-open],[data-mode],[data-fscope],[data-svcfiles],[data-rmroot],#sumBtn');
+  const t = e.target.closest('[data-step],[data-left],[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-saveprompt],[data-prmine],[data-side],[data-notes],[data-pr],[data-ask-repo],[data-ask],[data-chatnew],[data-chatclose],[data-wt],[data-file],[data-open],[data-mode],[data-fscope],[data-svcfiles],[data-rmroot],[data-delwt],#sumBtn');
   if (!t) return;
+  if (t.dataset.delwt) return deleteWt(t.dataset.delwt);
   if (t.dataset.step) return selectStep(t.dataset.step);
   if (t.dataset.left) return showLeft(t.dataset.left);
   if (t.dataset.quick) return sendChat(t.dataset.quick);

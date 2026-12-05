@@ -29,6 +29,9 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
 .wt:hover { background: #2c2b24; }
 .wt.on { background: #3a3830; border-left-color: var(--accent); }
 .wt .br { color: var(--bright); }
+.wt .delwt { float: right; margin-left: 6px; padding: 0 4px; color: var(--muted); border-radius: 3px; visibility: hidden; }
+.wt:hover .delwt { visibility: visible; }
+.wt .delwt:hover { color: #f85149; background: #f8514922; }
 .wt .p { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .badge { float: right; font-size: 11px; background: #4d4b42; border-radius: 9px; padding: 0 6px; margin-left: 4px; }
 .badge.up { background: #0e639c; color: #fbfaf7; }
