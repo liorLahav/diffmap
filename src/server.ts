@@ -29,7 +29,7 @@ function fileHas(path: string, re: RegExp): boolean {
   try {
     fd = openSync(path, 'r');
     const buf = Buffer.alloc(1 << 20); let tail = '';
-    for (let n; (n = readSync(fd, buf, 0, buf.length, null)) > 0;) { const s = tail + buf.toString('utf8', 0, n); if (re.test(s)) return true; tail = s.slice(-200); }
+    for (let n: number; (n = readSync(fd, buf, 0, buf.length, null)) > 0;) { const s = tail + buf.toString('utf8', 0, n); if (re.test(s)) return true; tail = s.slice(-200); }
     return false;
   } catch { return false; } finally { if (fd !== undefined) closeSync(fd); }
 }
@@ -68,7 +68,6 @@ interface Review {
   run: CheckRun; local: boolean; rulesKey?: string; rulesFile?: string; rulesCode?: string; rulesText?: string; diagramKey?: string; diagramCode: string;
 }
 const reviews = new Map<string, Review>();
-const stillSince = new Map<string, { sig: string; at: number }>(), warming = new Set<string>();
 const parsed = new Map<string, { key: string; info: FileInfo }>();
 
 function parseCached(cacheKey: string, version: string, path: string, text: () => string): FileInfo {
@@ -390,14 +389,7 @@ createServer(async (req, res) => {
       const base = await resolveBase(wt, '');
       const out = await tryGit(wt, ['diff', '--name-only', base.from]) + '\n' + await tryGit(wt, ['ls-files', '--others', '--exclude-standard']);
       const files = [...new Set(out.split('\n').map(s => s.trim()).filter(p => p && !NOISE.test(p) && !p.startsWith('.diffmap/')))];
-      // an agent's change that has stood still for a minute is checked in the background (static checks + Claude's check, cached by content),
-      // so its problems are counted before anyone opens it. ponytail: one review per worktree at a time, no queue
-      const sig = await liveSig(wt, base), st = stillSince.get(wt);
-      if (st?.sig !== sig) stillSince.set(wt, { sig, at: Date.now() });
-      else if (Date.now() - st.at > 60_000 && !warming.has(wt) && reviews.get(wt + '|')?.sig !== sig) {
-        warming.add(wt);
-        buildReview(wt, '').then(r => { if (rk(r)) checkRules(rk(r)!, r.rulesFile ?? '', r.rulesText ?? '', r.rulesCode ?? '', r.local ? wt : undefined, config.reviewPrompt); }).catch(() => {}).finally(() => warming.delete(wt));
-      }
+      // list only: a branch is read in full (review, checks, Claude) when you open it, never ahead. Its problem count shows once it was opened
       const prev = reviews.get(wt + '|'), rules = prev && rk(prev) ? cache.rules?.[rk(prev)!] : undefined;
       return send(res, 200, {
         // the agent's own goal says more than its last commit message ("Add diffmap notes")

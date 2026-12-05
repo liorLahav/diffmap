@@ -938,13 +938,6 @@ addEventListener('keydown', e => { if ((e.key === 'w' || e.key === 'W') && !e.ct
 // code gets its words as soon as it is drawn (changed code is cached already, so this is quick)
 new MutationObserver(() => { if (S.pick && !S.pick.code.isConnected) clearPick(); if (S.review?.claude?.enabled === false) return; document.querySelectorAll('.code[data-path]:not([data-path=""]):not([data-ps])').forEach(loadPseudo); })
   .observe(document.body, { childList: true, subtree: true });
-// rest on a branch in the sidebar: the server starts reading it and translating its changed code, so it is ready when you open it
-const warmedWt = new Set();
-document.addEventListener('mouseover', e => {
-  const wt = e.target.closest?.('.wt[data-wt]')?.dataset.wt;
-  clearTimeout(S.warmT);
-  if (wt && !warmedWt.has(wt) && wt !== S.wt) S.warmT = setTimeout(() => { warmedWt.add(wt); api('/api/review', { wt }, { quiet: true }).catch(() => warmedWt.delete(wt)); }, 300);
-});
 document.addEventListener('mouseover', e => {
   const ln = e.target.closest?.('.code .ln[data-i]'), cut = e.target.closest?.('.cut');
   if (ln === S.hoverLn && cut === S.hoverCut) return;
