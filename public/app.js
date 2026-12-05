@@ -339,7 +339,7 @@ function diagramOf(r) {
   const us = d.nodes.map(unitFor).filter(Boolean), newOnly = us.length && us.every(id => U(id).change === 'added');
   if (!newOnly && !allNew(r)) return d;
   const nodes = d.nodes.filter(n => n.state !== 'removed'), ids = new Set(nodes.map(n => n.id));
-  return { ...d, kind: d.kind === 'fix' ? 'feature' : d.kind, before: '', stepsBefore: [], nodes: nodes.map(n => ({ ...n, state: 'new' })),
+  return { ...d, kind: d.kind === 'fix' ? 'feature' : d.kind, before: '', nodes: nodes.map(n => ({ ...n, state: 'new' })),
     edges: d.edges.filter(e => e.state !== 'removed' && ids.has(e.from) && ids.has(e.to)).map(e => ({ ...e, state: 'new' })) };
 }
 // colour by change only when old and new mix (a fix, an edit). All new: green everywhere is noise, so colour by what the box is
@@ -415,9 +415,6 @@ function diagramHtml(r) {
     : st === 'error' ? `Claude could not draw it: ${r.diagramState.error}` : c?.enabled ? 'Drawn from the code. Claude draws it in plain words when it summarizes (Settings).' : 'Drawn from the code.';
   return `<section class="dgm">
     ${d?.summary ? `<p class="dsum">${esc(d.summary)}</p>` : ''}${d?.before ? `<p class="dbefore"><b>Before:</b> ${esc(d.before)}</p>` : ''}
-    ${d?.stepsBefore?.length || d?.stepsAfter?.length ? `<details class="dsteps"><summary>Step by step${d.stepsBefore?.length ? ': the old way and the new way' : ''}</summary><div class="dstepcols">
-      ${d.stepsBefore?.length ? `<div class="dold"><b>Before (old way)</b><ol>${d.stepsBefore.map(s => `<li${/\(wrong\b/i.test(s) ? ' class="wrong"' : ''}>${esc(s)}</li>`).join('')}</ol></div>` : ''}
-      ${d.stepsAfter?.length ? `<div class="dnew"><b>${d.stepsBefore?.length ? 'Now (new way)' : 'What happens now'}</b><ol>${d.stepsAfter.map(s => `<li${/\((new|changed)\)/i.test(s) ? ' class="moved"' : ''}>${esc(s)}</li>`).join('')}</ol></div>` : ''}</div></details>` : ''}
     ${changeColours(d) ? `<div class="dleg">${[...d.nodes, ...d.edges].some(n => n.state === 'removed') ? '<span class="lg rem">old way (gone now)</span>' : ''}<span class="lg new">new</span><span class="lg chg">changed</span><span class="lg same">unchanged</span></div>` : ''}
     <div id="dgm" class="diagram"></div>
     <div class="muted dnote">Click a box to read its code on the right.${note ? ' ' + esc(note) : ''}</div></section>`;

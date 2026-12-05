@@ -615,12 +615,6 @@ a.svc:focus-visible { outline: 2px solid var(--sv); outline-offset: 2px; }
 .filebar:hover b { color: var(--accent); text-decoration: underline; }
 .filebar + #stepcode, .filebar + .code, .filebar + .box { margin-top: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
 /* How it works: the old way and the new way, step by step */
-.dsteps { margin: 8px 0 12px; } .dsteps summary { cursor: pointer; color: var(--muted); font-size: 13px; }
-.dstepcols { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 8px; }
-.dstepcols > div { padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r); font-size: 13px; }
-.dstepcols .dold { border-color: #f8514955; background: #f851490d; } .dstepcols .dnew { border-color: #3fb95055; background: #3fb9500d; }
-.dstepcols ol { margin: 6px 0 0; padding-left: 20px; } .dstepcols li { margin: 3px 0; }
-.dstepcols li.wrong { color: #ffa198; } .dstepcols li.moved { color: #7ee2a8; }
 /* Settings → Static check rules */
 #checkscfg { width: min(520px, 92vw); background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 18px 20px; }
 #checkscfg::backdrop { background: #0008; }

@@ -7,7 +7,7 @@ import { dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 
 const CACHE_FILE = fileURLToPath(new URL('../.cache/summaries-ste.json', import.meta.url));
-export interface Diagram { kind: string; summary: string; before: string; stepsBefore?: string[]; stepsAfter?: string[]; nodes: { id: string; label: string; type: string; code: string; unit: string; state: string }[]; edges: { from: string; to: string; label: string; state: string }[] }
+export interface Diagram { kind: string; summary: string; before: string; nodes: { id: string; label: string; type: string; code: string; unit: string; state: string }[]; edges: { from: string; to: string; label: string; state: string }[] }
 interface Cache { diagrams?: Record<string, Diagram>; units: Record<string, string>; flows: Record<string, string>; risks: Record<string, string>; headlines: Record<string, string>; lines?: Record<string, string>; rules?: Record<string, RuleHit[]> }
 export interface RuleHit { path: string; line: number; rule: string; message: string; severity?: 'high' | 'medium' | 'low'; old?: boolean }
 const SEV = ['high', 'medium', 'low'];
@@ -143,14 +143,10 @@ Rules:
 - label: plain words, max 7 words, what happens ("Picks a random squadron"). No code names in labels.
 - code: the function name for this step, or "". unit: the unit id from the list below when one matches, else "".
 - type: "start" (what starts it), "step", "decision" (a check that splits the path; label the arrows "yes"/"no" or the case), "data" (a store, table, list in memory), "screen" (what the user sees), "outside" (another service).
-Also write the story as numbered steps, so a reader who never saw the old code understands it:
-- stepsBefore: for a fix or refactor, the OLD way, step by step, as the removed ("-") and unchanged lines show it, from what starts it to where it ends. Mark the step that went wrong with "(wrong: <why>)". For a feature: [].
-- stepsAfter: the NEW way, step by step, the same length of detail. Name the step that changed with "(new)" or "(changed)".
-- 3 to 8 steps each, max 15 words a step. Plain words, the names of things in this app.
-- Say only what the code shows. Never give a count, size or amount ("40 tables", "twice") unless the code states it literally. If you cannot tell from the code what the old way did, write one step that says so.
+- Say only what the code shows. Never give a count, size or amount ("40 tables", "twice") unless the code states it literally.
 ${STE}
 Return ONLY JSON, no prose:
-{"kind":"feature|fix|refactor","summary":"one sentence: what the picture shows","before":"for a fix: one sentence, what went wrong before; else \"\"","stepsBefore":["..."],"stepsAfter":["..."],"nodes":[{"id":"a","label":"...","type":"step","code":"","unit":"","state":"new|changed|same|removed"}],"edges":[{"from":"a","to":"b","label":"max 4 words or \"\"","state":"new|same|removed"}]}
+{"kind":"feature|fix|refactor","summary":"one sentence: what the picture shows","before":"for a fix: one sentence, what went wrong before; else \"\"","nodes":[{"id":"a","label":"...","type":"step","code":"","unit":"","state":"new|changed|same|removed"}],"edges":[{"from":"a","to":"b","label":"max 4 words or \"\"","state":"new|same|removed"}]}
 
 The change ("+" added, "-" removed, " " unchanged). Each unit starts with "### <unit id>":
 ${code}`;
@@ -163,8 +159,7 @@ ${code}`;
     const edges = (Array.isArray(j.edges) ? j.edges : []).filter((e: { from?: string; to?: string }) => ids.has(e?.from) && ids.has(e?.to)).slice(0, 60)
       .map((e: Record<string, unknown>) => ({ from: str(e.from), to: str(e.to), label: str(e.label), state: str(e.state) }));
     if (!nodes.length) throw new Error('Claude returned no diagram');
-    const steps = (x: unknown) => (Array.isArray(x) ? x : []).filter((s): s is string => typeof s === 'string' && !!s.trim()).slice(0, 10);
-    (cache.diagrams ??= {})[key] = { kind: str(j.kind), summary: str(j.summary), before: str(j.before), stepsBefore: steps(j.stepsBefore), stepsAfter: steps(j.stepsAfter), nodes, edges };
+    (cache.diagrams ??= {})[key] = { kind: str(j.kind), summary: str(j.summary), before: str(j.before), nodes, edges };
     save();
     diagramJobs.delete(key);
     diagramDone.version++;
