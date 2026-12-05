@@ -190,8 +190,20 @@ function renderSide() {
     : (err ? `<div class="prerr" title="${esc(err)}">Some pull requests did not load (hover for why)</div>` : '')
       + (anyPR ? `<div class="prfilter"><span>Pull requests</span><button class="ghost ${S.minePRs ? 'on' : ''}" data-prmine="1" title="PRs opened by ${esc(S.meLogin || '?')}">Mine</button><button class="ghost ${S.minePRs ? '' : 'on'}" data-prmine="0">All</button>
     ${S.minePRs ? `<input id="meLogin" value="${esc(S.meLogin)}" placeholder="your GitHub login" title="Your GitHub login. Change it if it is wrong.">` : ''}</div>` + gh : `<div class="prmore muted">${Object.values(S.prs).some(p => p.loading) ? 'Loading pull requests…' : 'No open pull requests'}</div>`));
+  filterSide();
   $('#roots').innerHTML = S.roots.map(r => `<div><span>${esc(r)}</span><a data-rmroot="${esc(r)}" title="remove">✕</a></div>`).join('');
 }
+
+// the search box over the list: hides branches (and PRs) whose branch, repo, path or title does not match; a repo with none left hides too
+function filterSide() {
+  const q = ($('#sideq')?.value ?? '').trim().toLowerCase(), wts = $('#wts');
+  wts.querySelectorAll('.wt').forEach(e => { let r = e.previousElementSibling; while (r && !r.classList.contains('repo')) r = r.previousElementSibling;
+    e.hidden = !!q && !(e.textContent + ' ' + e.title + ' ' + (r?.textContent ?? '')).toLowerCase().includes(q); });
+  wts.querySelectorAll('.repo').forEach(r => { let e = r.nextElementSibling, any = false; while (e && !e.classList.contains('repo')) { if (e.classList.contains('wt') && !e.hidden) any = true; e = e.nextElementSibling; } r.hidden = !any && !!q; });
+  const c = wts.querySelector('details.clean'); if (c && q) c.open = true;
+}
+document.addEventListener('input', e => { if (e.target.id === 'sideq') filterSide(); });
+document.addEventListener('keydown', e => { if (e.target.id === 'sideq' && e.key === 'Escape') { e.target.value = ''; filterSide(); e.stopPropagation(); } }, true);
 
 // ---------- header: what you look at, and three tabs. Settings hide behind ⚙ ----------
 function renderTop() {

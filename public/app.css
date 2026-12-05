@@ -585,3 +585,6 @@ a.svc:focus-visible { outline: 2px solid var(--sv); outline-offset: 2px; }
 #pspop.on { opacity: 1; transform: none; }
 #pspop.is-code { font: 13px/1.4 var(--mono); color: var(--text); white-space: pre; background: var(--panel); border-color: var(--line); }
 @media (prefers-reduced-motion: reduce) { #pspop { transition: none; } }
+#sideq { margin: 0 10px 6px; padding: 6px 9px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: 13px; }
+#sideq:focus { outline: none; border-color: var(--accent); }
+#wts [hidden] { display: none !important; }
