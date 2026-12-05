@@ -123,10 +123,6 @@ Cut: embeddings, ML clustering, a graph database. Call graph + names + one Claud
 - Done: on start, open diffmap as an app window (`--app=http://localhost:4317`, no tabs or address bar) in the first Chromium-family browser found: `DIFFMAP_BROWSER` path, else Chromium, Chrome, Edge, Brave (Windows / macOS / Linux paths). Own profile folder next to `config.json` so it opens a separate window even when the browser is already running. Falls back to the default browser; `NO_OPEN=1` still opens nothing. Today: `exec('start …')` in `src/server.ts` listen callback.
 - Size: S.
 
-### 20. System map: non-JS services (from QA)
-- Done: a Python (or Go) service in a monorepo gets boxes too: its routes, functions and calls. Today the analyzer reads only JS/TS, so a Python service shows as an empty frame or not at all.
-- Size: L.
-
 ### 23. System map: nested services (from QA)
 - Done: a service inside another (`services/users/plugins/audit`) draws inside its parent's frame, not as a sibling. Check first whether siblings read better.
 - Size: S.
@@ -146,7 +142,7 @@ Cut: embeddings, ML clustering, a graph database. Call graph + names + one Claud
 ## Cut
 - Monaco full-file diff as a main view (keep as "open raw diff" link only).
 - Frontend (Angular/React) analysis: user is backend-first.
-- VS Code extension, any non-TS language.
+- VS Code extension, any non-TS language (System map for Python/Go services too: user's monorepo is JS/TS only).
 - Grading or fix suggestions: explain, don't judge.
 
 ## Open questions (default in brackets)
