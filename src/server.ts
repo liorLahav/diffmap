@@ -107,6 +107,8 @@ function cleanNotes(raw: unknown): Notes | undefined {
   const own = Object.create(null) as Record<string, string>;
   if (obj(n.units)) for (const [k, v] of Object.entries(n.units)) if (typeof v === 'string') own[k] = v;
   return {
+    // who wrote them: the agent that made the change (its /diffmap-notes, or a copy of its chat), or diffmap's Claude reading the code
+    writtenBy: n.writtenBy === 'diffmap' ? 'diffmap' : 'agent',
     goal: str(n.goal),
     tasks: (Array.isArray(n.tasks) ? n.tasks : []).filter(obj).map((t, i) => ({
       id: str(t.id), title: str(t.title) ?? `Task ${i + 1}`, why: str(t.why), summary: str(t.summary), how: str(t.how), risks: strs(t.risks),
@@ -195,8 +197,8 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
     return files.get(p)!.units.filter(u => u.change && sk.unitRows[u.id] && u.kind !== 'imports').map(u => { const r = sk.unitRows[u.id]; return `### ${u.id}\n${rowsText(rows.slice(r[0], r[1] + 1).slice(0, 120))}`; }); })
     .concat([...diff.values()].filter(d => d.status === 'D' && d.rows && analyzable(d.path)).map(d => `### (deleted file) ${d.path}\n${rowsText(d.rows!.slice(0, 120))}`))
     .join('\n\n').slice(0, 120_000);
-  // v2: the diagram also tells the old way and the new way in numbered steps; diagrams drawn before that are drawn again
-  const diagramKey = diagramCode ? sha1('diagram2\n' + diagramCode) : undefined;
+  // v3: old-way boxes built from the removed lines only; the diagram also tells the old way and the new way in numbered steps; diagrams drawn before that are drawn again
+  const diagramKey = diagramCode ? sha1('diagram3\n' + diagramCode) : undefined;
   const flowKey = (f: Flow) => sha1(f.id + f.units.map(id => unitKey.get(id) ?? byId.get(id)!.hash).join());
   const claudeReq = {
     headlineKey: sig.split(':')[0], units: reqUnits,
@@ -293,7 +295,7 @@ const MANIFEST = /(^|\/)(package\.json|project\.json|go\.mod|pyproject\.toml|set
 const svcs = new WeakMap<Review, Promise<string[]>>();
 const servicesOf = (r: Review, wt: string) => svcs.get(r) ?? (svcs.set(r, treeOf(r, wt).then(t => [...new Set(t.filter(p => MANIFEST.test(p) && p.includes('/') && !NOISE.test(p) && !/(^|\/)(test|tests|fixtures?|examples?)\//.test(p)).map(p => p.slice(0, p.lastIndexOf('/'))))].sort((a, b) => b.length - a.length))), svcs.get(r)!);
 const serviceIn = (svc: string[], file: string) => svc.find(d => file.startsWith(d + '/')) ?? '';
-// a part of the repo for the System overview: its service; with no services, its first folder that names something
+// a part of the repo, folded into one box on a big System map: its service; with no services, its first folder that names something
 // (src/modules/orders/x.ts -> src/modules/orders; src/server.ts -> src). "src", "app", "modules"… only hold the parts
 const HOLDERS = new Set(['src', 'app', 'apps', 'lib', 'libs', 'packages', 'server', 'backend', 'api', 'modules', 'features', 'services', 'domain', 'core']);
 function areaOf(svc: string[], file: string): string {
@@ -456,36 +458,6 @@ createServer(async (req, res) => {
       return v ? send(res, 200, v) : send(res, 404, { error: v === null ? 'Binary or very large file.' : 'This file is not in this change or the repo.' });
     }
     if (url.pathname === '/api/tree') return send(res, 200, { files: await treeOf(r, wt) });
-    if (url.pathname === '/api/overview') {
-      // the System map from high up: one box per part of the repo (a service, else a top folder), the calls between parts, and what the change touches.
-      // The whole repo is already parsed (and shared between branches), so this is counting, not parsing
-      const B = beforeGraph(r, wt), A = r.byId, svc = await servicesOf(r, wt);
-      const ok = (u?: Unit) => !!u && !isTest(u.file) && (u.kind === 'function' || u.kind === 'method');
-      const parts = new Map<string, { id: string; funcs: number; changed: number; added: number; removed: number; routes: number; tables: Set<string>; outside: Set<string> }>();
-      const part = (file: string) => { const id = areaOf(svc, file); return parts.get(id) ?? parts.set(id, { id, funcs: 0, changed: 0, added: 0, removed: 0, routes: 0, tables: new Set(), outside: new Set() }).get(id)!; };
-      for (const u of A.values()) {
-        if (!ok(u)) continue;
-        const p = part(u.file); p.funcs++;
-        if (u.change === 'added' && !B.has(u.id)) p.added++; else if (u.change) p.changed++;
-        for (const f of u.facts) { if (f.kind === 'route' || f.kind === 'trigger') p.routes++; if (f.kind === 'db') p.tables.add(f.target); if (f.kind === 'http') p.outside.add(f.target); }
-      }
-      for (const u of B.values()) if (ok(u) && !A.has(u.id) && r.diff.has(u.file)) part(u.file).removed++;
-      // calls between parts: now, and (for what the change touched) before. A link the change made or cut is "added" / "removed"
-      const links = new Map<string, { n: number; now: boolean; then: boolean }>();
-      const count = (g: Map<string, Unit>, side: 'now' | 'then') => { for (const u of g.values()) { if (!ok(u)) continue; const a = areaOf(svc, u.file);
-        for (const c of u.calls) { const v = g.get(c); if (!ok(v)) continue; const b = areaOf(svc, v!.file); if (a === b) continue;
-          const l = links.get(a + '\0' + b) ?? links.set(a + '\0' + b, { n: 0, now: false, then: false }).get(a + '\0' + b)!; l[side] = true; if (side === 'now') l.n++; } } };
-      count(A, 'now'); count(B, 'then');
-      const list = [...parts.values()].map(p => ({ ...p, tables: [...p.tables].slice(0, 6), outside: [...p.outside].slice(0, 4), touched: p.changed + p.added + p.removed }));
-      // a big repo: the parts the change touches, the parts next to them, and the biggest others, up to 30
-      const touched = new Set(list.filter(p => p.touched).map(p => p.id)), near = new Set(touched);
-      for (const k of links.keys()) { const [a, b] = k.split('\0'); if (touched.has(a)) near.add(b); if (touched.has(b)) near.add(a); }
-      const keep = new Set([...near, ...list.filter(p => !near.has(p.id)).sort((a, b) => b.funcs - a.funcs).map(p => p.id)].slice(0, Math.max(30, near.size)));
-      return send(res, 200, {
-        parts: list.filter(p => keep.has(p.id)), hidden: list.length - keep.size, services: svc,
-        links: [...links].map(([k, l]) => { const [a, b] = k.split('\0'); return [a, b, l.n, l.now && l.then ? 'same' : l.now ? 'added' : 'removed'] as const; }).filter(([a, b]) => keep.has(a) && keep.has(b)),
-      });
-    }
     if (url.pathname === '/api/graph') {
       // the System map: the whole repo's call graph around the change (or around one function you clicked): who calls it, up to N levels, and what it calls, down to N.
       // Built twice, now and before the change (the base version of each changed file), so the map can show before, after, and the difference between them
@@ -500,12 +472,7 @@ createServer(async (req, res) => {
       const fileNew = (u: Unit) => r.diff.get(u.file)?.status === 'A';
       const rank = (u: Unit) => (!A.has(u.id) || u.change === 'changed' ? 0 : !fileNew(u) ? 1 : 2);
       const allSeeds = [...[...A.values()].filter(u => u.change && (u.kind === 'function' || u.kind === 'method')), ...gone].filter(u => has(u.id)).sort((a, b) => rank(a) - rank(b));
-      // area: one part of the repo, opened from the overview. Its changed functions; a part the change did not touch starts at its entry points
-      const area = q.get('area') ?? '', svcs = await servicesOf(r, wt), inArea = (u: Unit) => areaOf(svcs, u.file) === area;
-      const areaSeeds = !area ? [] : allSeeds.filter(inArea).length ? allSeeds.filter(inArea)
-        : [...A.values()].filter(u => inArea(u) && has(u.id) && u.facts.some(f => f.kind === 'route' || f.kind === 'trigger'))
-          .concat([...A.values()].filter(u => inArea(u) && has(u.id) && (u.kind === 'function' || u.kind === 'method')).sort((a, b) => (callers.get(b.id)?.size ?? 0) - (callers.get(a.id)?.size ?? 0)));
-      const seeds = focus && has(focus) ? [focus] : area ? [...new Set(areaSeeds.map(u => u.id))].slice(0, 30) : allSeeds.slice(0, 60).map(u => u.id);
+      const seeds = focus && has(focus) ? [focus] : allSeeds.slice(0, 60).map(u => u.id);
       const keep = new Set(seeds);
       const walk = (next: (id: string) => string[], depth: number) => {
         let front = seeds;
@@ -595,7 +562,7 @@ Question: ${message}`;
       const session = q.get('from') === 'agent' ? agentSession(wt) : undefined;
       if (q.get('from') === 'agent' && !session) return send(res, 400, { error: "No Claude Code chat that edited files was found for this folder" });
       const skill = readFileSync(join(SKILL_SRC, 'SKILL.md'), 'utf8').replace(/^---[\s\S]*?---\s*/, '');
-      writeNotes(wt, skill, r.rulesCode, j => { mkdirSync(join(wt, '.diffmap'), { recursive: true }); writeFileSync(join(wt, '.diffmap', 'notes.json'), JSON.stringify(j, null, 2)); }, session);
+      writeNotes(wt, skill, r.rulesCode, j => { mkdirSync(join(wt, '.diffmap'), { recursive: true }); writeFileSync(join(wt, '.diffmap', 'notes.json'), JSON.stringify({ ...(j as object), writtenBy: session ? 'agent' : 'diffmap' }, null, 2)); }, session);
       return send(res, 200, notesJob(wt));
     }
     if (url.pathname === '/api/fix' && req.method === 'POST') {

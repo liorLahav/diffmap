@@ -382,6 +382,7 @@ function diagramSrc(r) {
     if (!ids.size) return null;
   }
   if (d && !changeColours(d)) links.length = 0; // all new: plain arrows
+  lines.push(...styles);
   links.forEach((st, k) => { if (st === 'removed') lines.push(`linkStyle ${k} stroke:#f85149,stroke-width:2px`); if (st === 'new') lines.push(`linkStyle ${k} stroke:#3fb950,stroke-width:2.5px`); });
   return { src: lines.join('\n') + DEFS, clicks };
 }
@@ -415,7 +416,7 @@ function diagramHtml(r) {
     : st === 'error' ? `Claude could not draw it: ${r.diagramState.error}` : c?.enabled ? 'Drawn from the code. Claude draws it in plain words when it summarizes (Settings).' : 'Drawn from the code.';
   return `<section class="dgm">
     ${d?.summary ? `<p class="dsum">${esc(d.summary)}</p>` : ''}${d?.before ? `<p class="dbefore"><b>Before:</b> ${esc(d.before)}</p>` : ''}
-    ${d?.stepsBefore?.length || d?.stepsAfter?.length ? `<details class="dsteps" open><summary>Step by step${d.stepsBefore?.length ? ': the old way and the new way' : ''}</summary><div class="dstepcols">
+    ${d?.stepsBefore?.length || d?.stepsAfter?.length ? `<details class="dsteps"><summary>Step by step${d.stepsBefore?.length ? ': the old way and the new way' : ''}</summary><div class="dstepcols">
       ${d.stepsBefore?.length ? `<div class="dold"><b>Before (old way)</b><ol>${d.stepsBefore.map(s => `<li${/\(wrong\b/i.test(s) ? ' class="wrong"' : ''}>${esc(s)}</li>`).join('')}</ol></div>` : ''}
       ${d.stepsAfter?.length ? `<div class="dnew"><b>${d.stepsBefore?.length ? 'Now (new way)' : 'What happens now'}</b><ol>${d.stepsAfter.map(s => `<li${/\((new|changed)\)/i.test(s) ? ' class="moved"' : ''}>${esc(s)}</li>`).join('')}</ol></div>` : ''}</div></details>` : ''}
     ${changeColours(d) ? `<div class="dleg">${[...d.nodes, ...d.edges].some(n => n.state === 'removed') ? '<span class="lg rem">old way (gone now)</span>' : ''}<span class="lg new">new</span><span class="lg chg">changed</span><span class="lg same">unchanged</span></div>` : ''}
@@ -578,14 +579,16 @@ async function renderStep(cur, flat) {
   const nav = `<div class="stepnav"><button class="ghost" ${k ? `data-step="${flat[k - 1].pi}.${flat[k - 1].si}"` : 'disabled'}>Back</button><span class="muted">${k + 1} of ${flat.length}</span>${k < flat.length - 1 ? `<button data-step="${flat[k + 1].pi}.${flat[k + 1].si}">Next step</button>` : '<a class="btn" href="#/todo">Go to To do</a>'}</div>`;
   // a task's risks (from the agent's notes) show on the first step of that task
   const taskRisks = cur.si === 0 && p.task && ps.findIndex(x => x.task === p.task) === cur.pi ? p.task.risks ?? [] : [];
-  const risks = cur.si === 0 && p.f ? [...new Set([...taskRisks, p.f.risk, ...staticRisks(p.f.facts)].filter(Boolean))] : [];
+  // each risk says who raised it: the notes (the agent's, or Claude's from the code), Claude's summary, or diffmap's own reading of the code (no AI)
+  const seenR = new Set(), risks = cur.si === 0 && p.f ? [...taskRisks.map(t => [t, notesSrc()]), [p.f.risk, 'summary'], ...staticRisks(p.f.facts).map(t => [t, 'code'])]
+    .filter(([t]) => t && !seenR.has(t) && seenR.add(t)) : [];
   $('#stepv').innerHTML = `
     <div class="stephead"><h2>${esc(u.name)}</h2><span class="st st-${u.change ?? 'unchanged'}">${u.change ?? 'unchanged'}</span>${svcOf(u.file) ? svcChip(svcOf(u.file)) : ''}<a class="loc" data-file="${esc(u.file)}" data-line="${u.at ?? u.start}">${esc(u.file)}:${u.at ?? u.start}</a></div>
     <div class="usum">${sayMark(u)}${esc(say(u))}</div>
     ${from.length || to.length ? `<div class="nbrs">${from.length ? `<span class="muted">Called by</span> ${from.slice(0, 4).map(x => link(x.id)).join(', ')}` : ''}${from.length && to.length ? ' <span class="arr">·</span> ' : ''}${to.length ? `<span class="muted">Calls</span> ${to.slice(0, 5).map(link).join(', ')}` : ''}</div>` : ''}
     ${fileBar(u.file, u.at ?? u.start)}<div id="stepcode"><div class="muted">Loading code…</div></div>
     <div class="muted codehint">${wordsSwitch()}<span>Hover a line to see it in words; W shows all of it in words. Ctrl+click a name to go to it.</span></div>
-    ${risks.length ? `<div class="risks"><b>What can break it</b><ul>${risks.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+    ${risks.length ? `<div class="risks"><b>What can break it</b><ul>${risks.map(([x, src]) => `<li>${srcTag(src)} ${esc(x)}</li>`).join('')}</ul></div>` : ''}
     ${cur.si === 0 && p.f?.ai ? `<details class="more pathmore"><summary>What this whole path does</summary><div class="pathsum">${esc(p.f.ai)}</div></details>` : ''}${nav}`;
   const fd = await fileData(u.file).catch(() => null), range = fd?.unitRows[u.id];
   if (S.stepId !== cur.id) return; // another step was picked while this one loaded
@@ -653,7 +656,7 @@ async function codeHtml(rows, lang, effects, shorts, path, snipLint) {
     const fx = effectOf(r, effects);
     let lt = r.t !== '-' && r.n ? (snipLint ?? S.lint.get(path))?.[r.n]?.filter(x => !isIgnored({ ...x, path })) : null;
     if (lt && !lt.length) lt = null;
-    return `<div class="ln t${r.t === ' ' ? 's' : r.t === '+' ? 'a' : 'd'}${fx ? ' fxl fx-' + fx.cls : ''}${lt ? ' haslint' : ''}"${r.i != null ? ` data-i="${r.i}"` : ''}><span class="no">${r.o ?? ''}</span><span class="no">${r.n ?? ''}</span><span class="mk">${r.t === ' ' ? '' : r.t}</span><span class="src">${markCuts(lines[i] ?? '', r.cut)}</span>${lt ? lt.map(x => `<span class="linttag ${x.tool}" title="${esc(x.message)}">${TOOLMK[x.tool] ?? '⚠'} ${esc(x.rule)}</span>`).join('') : ''}${fx ? `<span class="fxtag">${esc(fx.tag)}</span>` : ''}</div>${lt ? `<div class="en lintmsg">${lt.map(x => `<div><span class="enmk">${TOOLMK[x.tool] ?? '⚠'}</span><span class="lmsg"><b>${esc(TOOLS[x.tool] ?? x.tool)}:</b> ${esc(x.message)}</span>${fixBtn({ ...x, path, line: r.n })}</div>`).join('')}</div>` : ''}`;
+    return `<div class="ln t${r.t === ' ' ? 's' : r.t === '+' ? 'a' : 'd'}${fx ? ' fxl fx-' + fx.cls : ''}${lt ? ' haslint' : ''}"${r.i != null ? ` data-i="${r.i}"` : ''}><span class="no">${r.o ?? ''}</span><span class="no">${r.n ?? ''}</span><span class="mk">${r.t === ' ' ? '' : r.t}</span><span class="src">${markCuts(lines[i] ?? '', r.cut)}</span>${lt ? lt.map(x => `<span class="linttag ${x.tool}" title="${esc(x.message)}">${TOOLMK[x.tool] ?? '⚠'} ${esc(x.rule)}</span>`).join('') : ''}${fx ? `<span class="fxtag">${esc(fx.tag)}</span>` : ''}</div>${lt ? `<div class="en lintmsg">${lt.map(x => `<div><span class="enmk">${TOOLMK[x.tool] ?? '⚠'}</span><span class="lmsg">${srcTag(x.tool)} ${esc(x.message)}</span>${fixBtn({ ...x, path, line: r.n })}</div>`).join('')}</div>` : ''}`;
   }).join('')}</div>`;
 }
 const foldHtml = (key, sig, what, n, changed) => `<div class="fold ${changed ? 'changed' : ''}" data-open="${esc(key)}" title="click to show the code">
@@ -737,6 +740,16 @@ const TOOLS = { eslint: 'Lint (project ESLint)', biome: 'Lint (Biome)', tsc: 'Ty
 // Claude's hits: a written rule, or one of the common risks it checks on every change
 const CLAUDE_TOOLS = new Set(['rules', 'risk', 'you']), claudeTool = h => /^risk: /.test(h.rule) ? 'risk' : /^you: /.test(h.rule) ? 'you' : 'rules';
 const TOOLMK = { rules: '✎', risk: '⚠', you: '◉', jscpd: '⧉', semgrep: '⛨', knip: '∅', tsc: 'T' };
+// who raised a finding or a risk, on every one: AI (Claude), a linter, a scanner, the agent's notes, or diffmap's code analysis (no AI)
+const SRC = {
+  eslint: ['lint', 'Linter · ESLint'], biome: ['lint', 'Linter · Biome'], knip: ['lint', 'Unused code · Knip'], jscpd: ['lint', 'Copy-paste · jscpd'],
+  tsc: ['types', 'Type checker · tsc'], semgrep: ['sec', 'Security scan · Semgrep'],
+  rules: ['ai', 'AI · Claude, written rules'], risk: ['ai', 'AI · Claude, common risks'], you: ['ai', 'AI · Claude, how you review'], summary: ['ai', 'AI · Claude summary'],
+  notes: ['notes', "Agent's notes"], notesai: ['ai', 'AI · Claude, notes from the code'], code: ['code', 'Code analysis · no AI'],
+};
+const srcTag = k => { const [c, t] = SRC[k] ?? ['code', k]; return `<span class="srctag src-${c}" title="Where this came from">${esc(t)}</span>`; };
+// the notes: the agent's own (its /diffmap-notes or a copy of its chat), or diffmap's Claude reading the code when the agent left none
+const notesSrc = () => S.review?.notes?.writtenBy === 'diffmap' ? 'notesai' : 'notes';
 const WHY = {
   noExplicitAny: '`any` turns off type checks for this value. Wrong data can then pass through with no error.',
   useConst: 'The value never changes. `const` tells the reader that, and stops a change by mistake later.',
@@ -815,7 +828,7 @@ function renderTodo() {
     fs.forEach(f => (byRule[f.rule] ??= []).push(f));
     return Object.entries(byRule).sort((a, b) => b[1].length - a[1].length).map(([rule, fs]) => {
       const f0 = fs[0], why = WHY[rule] ?? TOOLWHY[f0.tool] ?? '';
-      return `<div class="chk"><div class="chkh"><span class="linttag ${f0.tool}">${TOOLMK[f0.tool] ?? '⚠'} ${esc(rule)}</span> <b>${fs.length}×</b>
+      return `<div class="chk"><div class="chkh"><span class="linttag ${f0.tool}">${TOOLMK[f0.tool] ?? '⚠'} ${esc(rule)}</span>${srcTag(f0.tool)} <b>${fs.length}×</b>
         ${BIG.has(rule) ? '<span class="bigtag" title="The fix may change many lines. It can be out of scope for this change.">big change</span>' : ''}
         <span class="spacer"></span><button class="ghost fixbtn" data-ignorerule="${FIXES.push(f0) - 1}" title="Hide every ${esc(rule)} finding on this branch">Ignore all</button></div>
         ${why ? `<div class="why">${md(why)}</div>` : ''}
@@ -827,7 +840,7 @@ function renderTodo() {
   const sevOf = f => f.severity ?? 'medium', SEVN = { high: 'serious', medium: 'wrong behaviour' };
   const claudeHtml = fs => {
     const big = fs.filter(f => !minor(f)), low = fs.filter(minor);
-    return big.map(f => `<div class="chk"><div class="chkh">${f.tool === 'you' && sevOf(f) === 'low' ? '<span class="sev">look here</span>' : `<span class="sev ${sevOf(f)}">${SEVN[sevOf(f)] ?? 'look here'}</span>`}<span class="linttag ${f.tool}">${TOOLMK[f.tool] ?? '⚠'} ${esc(f.rule.replace(/^(risk|you): /, ''))}</span></div>${snip(f)}</div>`).join('')
+    return big.map(f => `<div class="chk"><div class="chkh">${f.tool === 'you' && sevOf(f) === 'low' ? '<span class="sev">look here</span>' : `<span class="sev ${sevOf(f)}">${SEVN[sevOf(f)] ?? 'look here'}</span>`}<span class="linttag ${f.tool}">${TOOLMK[f.tool] ?? '⚠'} ${esc(f.rule.replace(/^(risk|you): /, ''))}</span>${srcTag(f.tool)}</div>${snip(f)}</div>`).join('')
       + (low.length ? `<details class="more"><summary>${low.length} minor: style, written rules, or a problem the code already had before this change</summary>${group(low)}</details>` : '');
   };
   const stat = all.filter(f => !CLAUDE_TOOLS.has(f.tool)), rules = all.filter(f => CLAUDE_TOOLS.has(f.tool));
@@ -849,8 +862,8 @@ function renderTodo() {
     <section><h2>Static checks${stat.length ? ` <span class="cnt">${stat.length}</span>` : ''}</h2>
       ${stat.length ? group(stat) : c.state === 'running' ? '<div class="muted">Running…</div>' : '<div class="ok">✓ No problems found.</div>'}
       <details class="more"><summary>Which tools ran</summary><ul class="ran">${ran}</ul>${c.uses?.length ? `<div class="muted">The project's own settings win over diffmap's: ${c.uses.map(u => `<code>${esc(u)}</code>`).join(', ')}.</div>` : ''}</details></section>
-    ${n?.questions?.length ? `<section><h2>Questions to answer</h2><ul class="qs">${n.questions.map(q => `<li>${linkFiles(q, r)}</li>`).join('')}</ul></section>` : ''}
-    ${n?.decisions?.length ? `<section><h2>Choices the agent made for you</h2><div class="decs">${n.decisions.map(d => `<div class="dec"><b>${esc(d.chose)}</b>${d.instead ? ` <span class="muted">instead of</span> ${esc(d.instead)}` : ''}${d.why ? `<div class="muted">${linkFiles(d.why, r)}</div>` : ''}${d.file ? `<a data-file="${esc(d.file)}">${esc(d.file)}</a>` : ''}</div>`).join('')}</div></section>` : ''}
+    ${n?.questions?.length ? `<section><h2>Questions to answer ${srcTag(notesSrc())}</h2><ul class="qs">${n.questions.map(q => `<li>${linkFiles(q, r)}</li>`).join('')}</ul></section>` : ''}
+    ${n?.decisions?.length ? `<section><h2>Choices the agent made for you ${srcTag(notesSrc())}</h2><div class="decs">${n.decisions.map(d => `<div class="dec"><b>${esc(d.chose)}</b>${d.instead ? ` <span class="muted">instead of</span> ${esc(d.instead)}` : ''}${d.why ? `<div class="muted">${linkFiles(d.why, r)}</div>` : ''}${d.file ? `<a data-file="${esc(d.file)}">${esc(d.file)}</a>` : ''}</div>`).join('')}</div></section>` : ''}
     ${nIgn ? `<details class="more ignd"><summary>${nIgn} ignored on this branch</summary><ul>${[...ignored()].map(k => { const [tool, rule, path, at] = k.split('|'); return `<li><span class="muted">${esc(TOOLS[tool] ?? tool)}</span> ${esc(rule.replace(/^(risk|you): /, ''))} ${path ? `<span class="muted">· ${esc(path)}${/^d+$/.test(at) ? ':' + at : ''}</span>` : '<span class="muted">· everywhere</span>'} <a data-unignore="${esc(k)}">show again</a></li>`; }).join('')}</ul><a data-unignore>Show all again</a></details>` : ''}</div>`;
 }
 async function runRulesCheck() {
@@ -1265,44 +1278,10 @@ function io(sig) {
   return { gets: gets.slice(0, 4), gives };
 }
 // a part's name on the map: the folder's own name, or its whole path in Technical
+// a map with more boxes than this starts with its parts folded
+const SYS_FOLD_AT = 18;
+function toggleGroup(k, open) { const o = S.sysOpen ?? new Set(); (open ?? !o.has(k)) ? o.add(k) : o.delete(k); S.sysOpen = o; S.sysOpenWt = S.wt; return drawSystem(); }
 const partName = (a, tech) => tech ? a : a === '(root)' ? 'Root files' : human(a.split('/').pop());
-function openPart(a) { S.sysArea = a; S.sysAreaWt = S.wt; S.sysFocus = ''; return drawSystem(); }
-// the System map from high up: one box per part (service or top folder), what the change does in it, and the calls between parts.
-// Returns false when the repo is one part: then the map goes straight to the functions
-async function drawOverview(mine, tech) {
-  const o = await api('/api/overview', P(), { quiet: true }).catch(e => ({ error: e.message }));
-  if (mine !== S.sysSeq || !$('#sys')) return true;
-  const el = $('#sys'), tool = $('#systool');
-  if (o.error) { el.innerHTML = `<div class="muted">${esc(o.error)}</div>`; return true; }
-  if (o.parts.length < 2) { S.sysArea = '*'; S.sysAreaWt = S.wt; S.sysOne = true; return false; }
-  tool.innerHTML = `<span class="seg"><button class="ghost${tech ? '' : ' on'}" data-sysmode="plain">Plain words</button><button class="ghost${tech ? ' on' : ''}" data-sysmode="tech">Technical</button></span><button class="ghost" data-syswide title="Use the whole width (hides the code)">${S.fold === 'code' ? '⤡ Narrow' : '⤢ Wider'}</button><button class="ghost${S.sysFit ? ' on' : ''}" data-sysfit title="Shrink the whole map to fit this pane (off: real size, scroll to move)">⛶ Fit</button>
-    <span class="muted">Each box is a part of the repo. Click one to see inside it · <a data-sysarea="*">the whole change as one map</a>${o.hidden ? ` · ${o.hidden} small part${o.hidden > 1 ? 's' : ''} the change does not reach not drawn` : ''}</span>
-    <span class="dleg"><span class="lg chg">changed here</span><span class="lg same">not touched</span><span class="lg new">new link</span><span class="lg rem">link removed</span></span>`;
-  const ids = new Map(o.parts.map((p, i) => [p.id, 'p' + i])), lines = ['flowchart LR'], styles = [];
-  for (const p of o.parts) {
-    const what = [p.changed && `${p.changed} changed`, p.added && `${p.added} new`, p.removed && `${p.removed} removed`].filter(Boolean).join(' · ') || 'not touched';
-    const has = [`${p.funcs} function${p.funcs === 1 ? '' : 's'}`, p.routes && `${p.routes} entry point${p.routes === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
-    const data = p.tables.length ? `<br/><span class='dcode'>${ML((tech ? 'tables: ' : 'data: ') + p.tables.slice(0, 3).map(t => tech ? t : human(t)).join(', ') + (p.tables.length > 3 ? '…' : ''))}</span>` : '';
-    const out = p.outside.length ? `<br/><span class='dcode'>${ML('calls outside: ' + p.outside.length)}</span>` : '';
-    lines.push(`${ids.get(p.id)}["<b>${ML(partName(p.id, tech).toUpperCase())}</b><br/><span class='dsay'>${ML(what)}</span><br/><span class='dcode'>${ML(has)}</span>${data}${out}"]:::${p.touched ? 'chg' : 'same'}`);
-  }
-  o.links.forEach(([a, b, n, st], k) => {
-    lines.push(`${ids.get(a)} -- "${st === 'removed' ? 'no longer calls' : `${n} call${n === 1 ? '' : 's'}`}" --> ${ids.get(b)}`);
-    if (st === 'added') styles.push(`linkStyle ${k} stroke:#3fb950,stroke-width:2.5px`);
-    if (st === 'removed') styles.push(`linkStyle ${k} stroke:#f85149,stroke-width:2px,stroke-dasharray:6 4`);
-  });
-  let svg;
-  try { ({ svg } = await mermaid.render('ov' + (++mmId), [...lines, ...styles].join('\n') + DEFS)); } catch (e) { svg = `<pre class="err">${esc(e.message)}</pre>`; }
-  if (mine !== S.sysSeq || !$('#sys')) return true;
-  el.innerHTML = svg;
-  const sv = el.querySelector('svg'), vb = sv?.viewBox?.baseVal;
-  if (sv && S.sysFit) Object.assign(sv.style, { width: '100%', height: '100%', maxWidth: '100%', minWidth: '0' });
-  else if (vb?.width) sv.style.minWidth = Math.round(Math.min(vb.width, Math.max(el.clientWidth, vb.width * 0.72))) + 'px';
-  el.classList.toggle('fit', !!S.sysFit);
-  const back = new Map([...ids].map(([id, k]) => [k, id]));
-  el.querySelectorAll('g.node').forEach(n => { const m = /flowchart-(p\d+)-\d+$/.exec(n.id), id = m && back.get(m[1]); if (!id) return; n.classList.add('dlink'); n.addEventListener('click', () => openPart(id)); });
-  return true;
-}
 async function drawSystem() {
   let el = $('#sys'), tool = $('#systool');
   if (!el) return;
@@ -1310,18 +1289,12 @@ async function drawSystem() {
   const mine = S.sysSeq = (S.sysSeq ?? 0) + 1;
   if (!el.querySelector('svg')) el.innerHTML = '<div class="muted sysload">Drawing the map…</div>';
   const tech = S.sysMode === 'tech', focus = S.sysFocus && S.sysFocusWt === S.wt ? S.sysFocus : '';
-  // high level first: the overview of the repo's parts; click a part to see inside it ('*' = the whole change as one map, the old view)
-  if (S.sysAreaWt !== S.wt) { S.sysArea = undefined; S.sysOne = false; }
-  if (S.sysArea === undefined && !focus) { if (await drawOverview(mine, tech)) return; }
-  if (mine !== S.sysSeq || !$('#sys')) return;
-  const ar = S.sysArea && S.sysArea !== '*' ? S.sysArea : '';
-  const g = await api('/api/graph', { ...P(), focus, up: 2, down: 2, area: ar }, { quiet: true }).catch(e => ({ error: e.message }));
+  const g = await api('/api/graph', { ...P(), focus, up: 2, down: 2 }, { quiet: true }).catch(e => ({ error: e.message }));
   if (mine !== S.sysSeq || !$('#sys')) return;
   el = $('#sys'); tool = $('#systool'); // the page may have been redrawn meanwhile
   const fu = focus && g.nodes?.find(n => n.id === focus);
-  const crumb = S.sysOne ? '' : `<a data-sysarea="">◂ All parts</a> › <b>${esc(ar ? partName(ar, tech) : 'the whole change')}</b> · `;
   tool.innerHTML = `<span class="seg"><button class="ghost${tech ? '' : ' on'}" data-sysmode="plain">Plain words</button><button class="ghost${tech ? ' on' : ''}" data-sysmode="tech">Technical</button></span><button class="ghost" data-syswide title="Use the whole width (hides the code)">${S.fold === 'code' ? '⤡ Narrow' : '⤢ Wider'}</button><button class="ghost${S.sysFit ? ' on' : ''}" data-sysfit title="Shrink the whole map to fit this pane (off: real size, scroll to move)">⛶ Fit</button>
-    <span class="muted">${crumb}${fu ? `Around <b>${esc(tech ? fu.name : human(fu.name.split('.').pop()))}</b> · 2 up, 2 down · <a data-file="${esc(fu.file)}"${fu.state === 'removed' ? '' : ` data-line="${fu.line}"`}>open its file →</a> · <a data-sysfocus="">← back to the change</a>` : `2 up (who calls it), 2 down (what it calls) · click a box to centre on it${g.left ? ` · <b>${g.left} more changed function${g.left > 1 ? 's' : ''} not drawn</b>: click one in Every step to centre on it` : ''}`}</span>`;
+    <span class="muted">${fu ? `Around <b>${esc(tech ? fu.name : human(fu.name.split('.').pop()))}</b> · 2 up, 2 down · <a data-file="${esc(fu.file)}"${fu.state === 'removed' ? '' : ` data-line="${fu.line}"`}>open its file →</a> · <a data-sysfocus="">← back to the change</a>` : `2 up (who calls it), 2 down (what it calls) · click a box to centre on it${g.left ? ` · <b>${g.left} more changed function${g.left > 1 ? 's' : ''} not drawn</b>: click one in Every step to centre on it` : ''}`}</span>`;
   if (g.error || !g.nodes?.length) { el.innerHTML = `<div class="muted">${esc(g.error ?? 'No functions to draw.')}</div>`; return; }
   // before / after / diff: the same map at the base commit, now, or both with what was added (green), removed (red, dashed) and changed (blue)
   const moved = g.nodes.some(n => n.state !== 'same') || g.edges.some(e => e[2] !== 'same');
@@ -1346,9 +1319,18 @@ async function drawSystem() {
     shownN = shownN.filter(n => ok.has(n.id));
   }
   // inside one part: functions of other parts fold into one box per part ("→ billing"); click it to go there
-  const outsideN = ar ? shownN.filter(n => n.area !== ar && n.id !== focus) : [];
-  if (ar) shownN = shownN.filter(n => n.area === ar || n.id === focus);
-  if (!shownN.length) { el.innerHTML = `<div class="muted">${focus ? `<b>${esc(fu?.name ?? 'This function')}</b> does not exist ${when === 'before' ? 'before' : 'after'} the change. Switch to Diff, or <a data-sysfocus="">go back to the change</a>.` : 'Nothing to draw in this view.'}</div>`; return; }
+  // a big map starts with each service (or top folder) folded into one box: less detail, it fits. Open the ones you want, here or in the bar above
+  const gk = n => n.service || n.area || '(root)', groups = [...new Set(shownN.map(gk))];
+  if (S.sysOpenWt !== S.wt) { S.sysOpen = null; S.sysOpenWt = S.wt; }
+  const foldable = groups.length > 1 && shownN.length > SYS_FOLD_AT;
+  const open = !foldable ? new Set(groups) : (S.sysOpen ??= new Set(focus ? [gk(g.nodes.find(n => n.id === focus) ?? {})] : []));
+  const outsideN = shownN.filter(n => !open.has(gk(n)) && n.id !== focus);
+  shownN = shownN.filter(n => open.has(gk(n)) || n.id === focus);
+  if (foldable) tool.insertAdjacentHTML('beforeend', `<div class="sysgrps"><span class="muted">${tech ? 'Services / folders' : 'Parts'}:</span>${groups.map(k => {
+    const ns = [...outsideN, ...shownN].filter(n => gk(n) === k), ch = ns.filter(n => n.state !== 'same').length;
+    return `<a class="sysgrp${open.has(k) ? ' on' : ''}" data-sysgrp="${esc(k)}" title="${open.has(k) ? 'Fold it into one box' : 'Show its functions'}">${open.has(k) ? '▾' : '▸'} ${esc(partName(k, tech))}${ch ? ` <b>${ch}</b>` : ''}</a>`; }).join('')}
+    <a data-sysgrpall="1">open all</a><a data-sysgrpall="0">fold all</a></div>`);
+  if (!shownN.length && !outsideN.length) { el.innerHTML = `<div class="muted">${focus ? `<b>${esc(fu?.name ?? 'This function')}</b> does not exist ${when === 'before' ? 'before' : 'after'} the change. Switch to Diff, or <a data-sysfocus="">go back to the change</a>.` : 'Nothing to draw in this view.'}</div>`; return; }
   const svcList = [...new Set(shownN.map(n => n.service).filter(Boolean))], grouped = svcList.length > 0;
   const svcId = s => 'SVC' + svcList.indexOf(s), svcName = s => s.split('/').pop();
   const inSvc = new Map(svcList.map(s => [s, []]));
@@ -1410,10 +1392,21 @@ async function drawSystem() {
   // a table or outside call only one service uses sits inside that service; a shared one sits between them
   for (const v of extra.values()) if (v?.def) v.users.size === 1 ? put([...v.users][0], v.def) : lines.push(v.def);
   const shown = new Set(shownN.map(n => n.id));
-  const partOf = new Map(outsideN.map(n => [n.id, n.area]));
-  const pbox = a => { const k = nid('part:' + a); if (!extra.has(k)) { extra.set(k, 1); lines.push(`${k}[["→ ${ML(partName(a, tech))}"]]:::outside`); clicks[k] = 'part:' + a; } return k; };
+  // a folded part: one box with its name and how much of it the change touches, in its service colour. Click it to open it
+  const partOf = new Map(outsideN.map(n => [n.id, gk(n)])), styles = [];
+  const pbox = a => {
+    const k = nid('part:' + a);
+    if (!extra.has(k)) {
+      extra.set(k, 1); clicks[k] = 'part:' + a;
+      const ns = outsideN.filter(n => gk(n) === a), ch = ns.filter(n => n.state !== 'same').length, h = svcHue(a);
+      lines.push(`${k}[["<b>${ML(partName(a, tech).toUpperCase())}</b><br/><span class='dsay'>${ch ? `${ch} changed` : 'used'} · ${ns.length} function${ns.length === 1 ? '' : 's'}</span><br/><span class='dcode'>▸ click to open</span>"]]`);
+      styles.push(`style ${k} fill:${h}12,stroke:${h}${ch ? 'cc' : '66'},stroke-width:${ch ? 1.5 : 1}px${ch ? '' : ',stroke-dasharray:5 4'},color:${h}`);
+    }
+    return k;
+  };
+  for (const a of new Set(partOf.values())) pbox(a); // every folded part shows, linked or not
   for (const [a, b, st] of g.edges) {
-    if (!show(st) || !(shown.has(a) || shown.has(b))) continue;
+    if (!show(st)) continue;
     const from = shown.has(a) ? nid(a) : partOf.has(a) ? pbox(partOf.get(a)) : null, to = shown.has(b) ? nid(b) : partOf.has(b) ? pbox(partOf.get(b)) : null;
     if (from && to && from !== to) link(`${from} --> ${to}`, st);
   }
@@ -1440,7 +1433,7 @@ async function drawSystem() {
     const m = /flowchart-(s\d+)-\d+$/.exec(n.id), id = m && clicks[m[1]];
     if (!id) return;
     n.classList.add('dlink'); 
-    if (id.startsWith('part:')) return n.addEventListener('click', () => openPart(id.slice(5)));
+    if (id.startsWith('part:')) return n.addEventListener('click', () => toggleGroup(id.slice(5), true));
     n.addEventListener('click', () => { S.sysFocus = id; S.sysFocusWt = S.wt; drawSystem(); showSysCode(g.nodes.find(x => x.id === id)); });
   });
 }
@@ -1491,8 +1484,9 @@ function fileBar(file, line) {
 }
 document.addEventListener('click', e => {
   const sw = e.target.closest('[data-syswhen]'); if (sw) { S.sysWhen = sw.dataset.syswhen; return drawSystem(); }
-  const sa = e.target.closest('[data-sysarea]');
-  if (sa) { S.sysArea = sa.dataset.sysarea || undefined; S.sysAreaWt = S.wt; S.sysFocus = ''; return drawSystem(); }
+  const sg = e.target.closest('[data-sysgrp]'); if (sg) return toggleGroup(sg.dataset.sysgrp);
+  const sga = e.target.closest('[data-sysgrpall]');
+  if (sga) { S.sysOpen = new Set(sga.dataset.sysgrpall === '1' ? [...document.querySelectorAll('[data-sysgrp]')].map(a => a.dataset.sysgrp) : []); S.sysOpenWt = S.wt; return drawSystem(); }
   if (e.target.closest('[data-syswide]')) return setFold(S.fold === 'code' ? '' : 'code');
   if (e.target.closest('[data-sysfit]')) { S.sysFit = !S.sysFit; store.set('sysFit', S.sysFit); return drawSystem(); }
   const fb = e.target.closest('[data-fold]');

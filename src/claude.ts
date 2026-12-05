@@ -134,6 +134,10 @@ First decide the kind of change:
 - "feature": new behaviour. Draw the new flow. Steps that existed before are "same", new ones "new", edited ones "changed".
 - "fix": a bug fix. Draw the OLD path and the NEW path in ONE diagram. Steps and arrows that do not happen any more are "removed". New ones are "new". The reader must see where the old way went wrong.
 - "refactor": the same behaviour with a new structure. Show the old structure as "removed" and the new one as "new".
+The old way must be true to the old code:
+- Build every "removed" box and arrow from the removed ("-") lines, with the unchanged (" ") lines around them. Read them first: what called what, in which order, under which condition.
+- Label an old box by what the old code DID ("Reads prices for each product"), never by the bug or its effect ("Reads too much").
+- An old step that the new code still does is "same", not "removed". Do not draw an old step you cannot point to in those lines; leave it out.
 Rules:
 - 4 to 14 nodes. Leave out small helpers. One node per real step.
 - label: plain words, max 7 words, what happens ("Picks a random squadron"). No code names in labels.

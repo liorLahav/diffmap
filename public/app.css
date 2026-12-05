@@ -628,3 +628,12 @@ a.svc:focus-visible { outline: 2px solid var(--sv); outline-offset: 2px; }
 #checkscfg .skipl { display: grid; gap: 6px; margin-top: 8px; }
 #checkscfg textarea { width: 100%; box-sizing: border-box; font: 12.5px var(--mono); background: #1c1b16; color: var(--text); border: 1px solid var(--line); border-radius: var(--r); padding: 6px 8px; }
 #checkscfg .dlgbtns { display: flex; justify-content: flex-end; gap: 10px; margin-top: 12px; }
+/* where a finding or risk came from: AI, linter, type checker, security scan, the agent's notes, diffmap's code analysis */
+.srctag { display: inline-block; margin: 0 6px 0 4px; padding: 0 6px; border-radius: 3px; border: 1px solid; font: 10.5px/1.6 var(--mono); white-space: nowrap; vertical-align: 1px; letter-spacing: 0; }
+.srctag.src-ai { color: #d2a8ff; border-color: #d2a8ff66; background: #d2a8ff12; }
+.srctag.src-lint { color: #79c0ff; border-color: #79c0ff66; background: #79c0ff12; }
+.srctag.src-types { color: #a5d6ff; border-color: #a5d6ff55; background: #a5d6ff10; }
+.srctag.src-sec { color: #ffa657; border-color: #ffa65766; background: #ffa65712; }
+.srctag.src-notes { color: #7ee2a8; border-color: #7ee2a866; background: #7ee2a812; }
+.srctag.src-code { color: #c9c8c2; border-color: #625f55; background: #31302966; }
+.risks li .srctag { margin-left: 0; }
