@@ -585,3 +585,12 @@ a.svc:focus-visible { outline: 2px solid var(--sv); outline-offset: 2px; }
 #pspop.on { opacity: 1; transform: none; }
 #pspop.is-code { font: 13px/1.4 var(--mono); color: var(--text); white-space: pre; background: var(--panel); border-color: var(--line); }
 @media (prefers-reduced-motion: reduce) { #pspop { transition: none; } }
+/* left-pane redesign: Map (Story | Parts) + Steps; one look for what a step is and touches */
+.ltabs { align-items: center; }
+.ltabs .mapv { margin-left: auto; display: inline-flex; }
+.fp.show-steps .ltabs .mapv { visibility: hidden; }
+.ltabs .mapv button.ghost { font-size: 12.5px; padding: 2px 10px; }
+.sfx.lay { color: var(--muted); border-color: var(--line); }
+.stepmeta { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
+.stepmeta .sfx { font: 11.5px var(--mono); padding: 1px 6px; border-radius: 3px; border: 1px solid; white-space: nowrap; }
+.svch { margin: 14px 0 4px; }

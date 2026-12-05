@@ -7,7 +7,7 @@ const store = {
 };
 const S = {
   lint: new Map(), triage: {}, counted: {}, chat: null, pr: store.get('pr', null), prs: {}, minePRs: store.get('minePRs', true), side: store.get('side', 'local'), meLogin: store.get('me', ''), wts: [], roots: [], wt: new URLSearchParams(location.search).get('wt') || store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
-  left: store.get('left', 'map'), sig: null, cv: -1, lastSigChange: 0, auto: store.get('auto', true), short: store.get('short', false), autoFired: null, fileMode: 'skim', filter: '',
+  left: store.get('left', 'map'), mapView: store.get('mapView', 'map'), sig: null, cv: -1, lastSigChange: 0, auto: store.get('auto', true), short: store.get('short', false), autoFired: null, fileMode: 'skim', filter: '',
 };
 const U = id => S.review?.units[id];
 const say = u => u.note || u.ai || u.summary;
@@ -50,6 +50,20 @@ function factText(f) {
   }
 }
 const chip = f => `<span class="chip c-${f.kind}" title="${esc(f.kind)}">${esc(factText(f))}</span>`;
+// an HTTP call into a service of this repo, by the name in its address (${BILLING_URL}/x, http://billing:3000/x; never a public host): "calls billing POST /charges"
+function callText(f, file) {
+  const [verb, ...rest] = f.target.split(/\s+/), addr = rest.join(' ') || verb, host = /^(?:https?:\/\/)?([^/:\s$`{]+)/.exec(addr)?.[1];
+  const path = addr.replace(/\$\{[^}]*\}/g, '').replace(/^https?:\/\/[^/]+/, '').replace(/[?#].*$/, '') || '/';
+  const own = svcOf(file), s = host?.includes('.') ? null : (S.review.services ?? []).find(s => s !== own && new RegExp(`(^|[^a-z])${s.split('/').pop().replace(/[^\w-]/g, '')}([^a-z]|$)`, 'i').test(addr));
+  return s ? `calls ${s.split('/').pop()} ${rest.length ? verb + ' ' : ''}${path}` : `calls ${f.target}`;
+}
+// what a step is and touches, one look in the step list and the step header: layer · route · writes Orders · calls billing POST /charges
+const FORDER = ['route', 'trigger', 'db', 'http', 'publish'];
+function metaChips(u, max = 9, skip = []) {
+  const f = S.review.files.find(x => x.path === u.file), lay = f && f.layer !== 'other' ? (LAYER[f.layer] ?? LAYER.other)[1] : ROLE(u) || 'code';
+  const fs = uniqFacts(u.facts).filter(x => FORDER.includes(x.kind) && !skip.includes(x.kind)).sort((a, b) => FORDER.indexOf(a.kind) - FORDER.indexOf(b.kind));
+  return `<span class="sfx lay">${esc(lay)}</span>` + fs.slice(0, max).map(x => `<span class="sfx c-${x.kind}" title="${esc(x.target)}">${esc(x.kind === 'http' ? callText(x, u.file) : factText(x))}</span>`).join('');
+}
 const uniqFacts = fs => fs.filter((f, i) => fs.findIndex(x => x.kind === f.kind && x.target === f.target && x.op === f.op) === i);
 
 // ---------- data loading ----------
@@ -302,6 +316,14 @@ const unitFor = n => {
   const m = u => u?.change && (u.name === n.code || u.name.endsWith('.' + n.code) || n.code.endsWith('.' + u.name));
   return flatSteps().find(s => m(U(s.id)))?.id ?? Object.values(S.review.units).find(m)?.id;
 };
+// every function a box stands for: its own, else the changed methods of the class it names ("OrdersService" box -> OrdersService.create, .cancel)
+const unitsFor = n => {
+  const one = unitFor(n); if (one) return [one];
+  if (!n.code) return [];
+  const c = n.code.split('.').pop(), steps = flatSteps().map(s => s.id);
+  return Object.values(S.review.units).filter(u => u.change && u.name.startsWith(c + '.')).map(u => u.id)
+    .sort((a, b) => (steps.indexOf(a) + 1 || 1e9) - (steps.indexOf(b) + 1 || 1e9));
+};
 // nothing existed before (no function changed, no code file deleted): no "old way", no fix framing, whatever the diagram says
 const allNew = r => !Object.values(r.units).some(u => u.change === 'changed') && !r.files.some(f => f.status === 'D' && !['tests', 'docs', 'generated'].includes(f.layer));
 function diagramOf(r) {
@@ -326,12 +348,12 @@ function diagramSrc(r) {
     d.nodes.forEach((n, i) => {
       const [a, b] = SHAPE[n.type] ?? SHAPE.step;
       lines.push(`n${i}${a}${ML(n.label)}${n.code ? `<br/><span class='dcode'>${ML(n.code)}</span>` : ''}${b}:::${mixed ? ST(n.state) : SHAPE[n.type] ? n.type : 'step'}`);
-      const u = unitFor(n); if (u) clicks['n' + i] = u;
+      const us = unitsFor(n); if (us.length) clicks['n' + i] = us;
     });
     d.edges.forEach(e => { lines.push(`${id.get(e.from)} ${e.state === 'removed' ? '-.->' : e.state === 'new' ? '==>' : '-->'}${e.label ? `|"${ML(e.label)}"|` : ''} ${id.get(e.to)}`); links.push(e.state); });
   } else {
     // ponytail: drawn from the call graph: changed functions and what starts them, capped at 30 boxes
-    const ids = new Map(), node = (k, text, cls, unit) => { if (!ids.has(k)) { const n = 'n' + ids.size; ids.set(k, n); lines.push(`${n}${text}:::${cls}`); if (unit) clicks[n] = unit; } return ids.get(k); };
+    const ids = new Map(), node = (k, text, cls, unit) => { if (!ids.has(k)) { const n = 'n' + ids.size; ids.set(k, n); lines.push(`${n}${text}:::${cls}`); if (unit) clicks[n] = [unit]; } return ids.get(k); };
     const edge = (a, b, label) => { if (a !== b && !lines.includes(`${a} --> ${b}`)) { lines.push(`${a} -->${label ? `|"${ML(label)}"|` : ''} ${b}`); links.push(''); } };
     const main = paths().filter(p => !p.affected), tight = main.filter(p => !p.loose);
     for (const p of tight.length ? tight : main) {
@@ -368,18 +390,19 @@ async function drawDiagram(el, r) {
   }
   catch (e) { el.innerHTML = `<pre class="err">${esc(e.message)}</pre>`; return; }
   el.querySelectorAll('g.node').forEach(n => {
-    const m = /flowchart-(n\d+)-\d+$/.exec(n.id), id = m && g.clicks[m[1]];
-    if (!id) return;
-    n.classList.add('dlink'); n.dataset.unit = id;
-    n.addEventListener('click', () => openUnit(id));
+    const m = /flowchart-(n\d+)-\d+$/.exec(n.id), ids = m && g.clicks[m[1]];
+    if (!ids) return; // no function behind it: a plain box
+    n.classList.add('dlink'); n.dataset.units = ids.join(' ');
+    n.addEventListener('click', () => openUnit(ids.find(id => flatSteps().some(s => s.id === id)) ?? ids[0]));
   });
   markDiagram();
 }
-// a box -> its step below (or its file when it is on no path)
+// one click rule: a box -> its step (marked in every view); a function on no path shows its code on the right. Never jumps to Files
 function openUnit(id) {
   const x = flatSteps().find(s => s.id === id);
-  if (!x) { const u = U(id); return goFile(u.file, u.start); }
-  selectStep(`${x.pi}.${x.si}`);
+  if (x) return selectStep(`${x.pi}.${x.si}`);
+  const u = U(id); S.stepId = id; markDiagram();
+  return showSysCode({ id, name: u.name, file: u.file, line: u.at ?? u.start, state: u.change ?? 'same', doc: u.note || u.ai || '' });
 }
 function diagramHtml(r) {
   const d = diagramOf(r), st = r.diagramState?.state, c = r.claude;
@@ -432,6 +455,9 @@ function paths() {
   const real = p => p.steps.some(s => ['function', 'method'].includes(U(s.id)?.kind) && U(s.id)?.change);
   const out = list.some(p => !p.loose && !p.affected) ? list.filter(p => !p.loose || real(p)) : list;
   S.paths = out.filter(p => p.steps.some(s => !s.ref)); S.pathsOf = S.review;
+  // a monorepo: grouped by service (the service of the path's first function), the order inside each kept
+  const sv = p => svcOf(U(p.steps[0]?.id)?.file ?? ''), order = [...new Set(S.paths.map(sv))];
+  if (r.services?.length) S.paths.sort((a, b) => order.indexOf(sv(a)) - order.indexOf(sv(b)));
   return S.paths;
 }
 // problems (not ignored) inside a function: the To do items you see on this step
@@ -501,7 +527,10 @@ async function renderFlowPage(key) {
     <div class="ptitle" data-step="${pi}.0" title="Read this path from its first step"><span class="pk k-${p.kind}">${esc(p.affected ? 'unchanged, runs new code' : PKIND[p.kind])}</span><span class="pname">${esc(p.title)}</span>${p.file ? `<span class="pfile">${esc(p.file)}</span>` : ''}</div>
     ${p.steps.map((s, si) => { const u = U(s.id), n = problemsIn(u, ign), on = cur && cur.pi === pi && cur.si === si;
       if (s.ref) { const x = flat.find(y => y.id === s.id); return `<a class="step ref" ${x ? `data-step="${x.pi}.${x.si}"` : ''} style="--d:${Math.min(s.d, 6)}" title="Read on an earlier path"><span class="sn">↳</span><span class="sname">${esc(u.name.split('.').pop())}</span><span class="muted">see above</span></a>`; }
-      return `<a class="step${on ? ' on' : ''}${u.change ? '' : ' same'}" data-step="${pi}.${si}" style="--d:${Math.min(s.d, 6)}"><span class="sn">${s.d ? '↳' : '●'}</span><span class="sname" title="${esc(u.name)} · ${esc(u.file)}">${u.name.includes('.') ? `<span class="cls">${esc(u.name.slice(0, u.name.lastIndexOf('.') + 1))}</span>` : ''}${esc(u.name.split('.').pop())}</span>${n ? `<span class="pb" title="${n} problem${n > 1 ? 's' : ''} to look at">${n}</span>` : ''}${uniqFacts(u.facts.filter(x => x.kind !== 'route' && x.kind !== 'trigger')).slice(0, 2).map(x => `<span class="sfx c-${x.kind}">${esc(factText(x))}</span>`).join('')}</a>`; }).join('')}</div>`;
+      return `<a class="step${on ? ' on' : ''}${u.change ? '' : ' same'}" data-step="${pi}.${si}" style="--d:${Math.min(s.d, 6)}"><span class="sn">${s.d ? '↳' : '●'}</span><span class="sname" title="${esc(u.name)} · ${esc(u.file)}">${u.name.includes('.') ? `<span class="cls">${esc(u.name.slice(0, u.name.lastIndexOf('.') + 1))}</span>` : ''}${esc(u.name.split('.').pop())}</span>${metaChips(u, 2, ['route', 'trigger'])}${n ? `<span class="pb" title="${n} problem${n > 1 ? 's' : ''} to look at">⚠${n}</span>` : ''}</a>`; }).join('')}</div>`;
+  const pSvc = p => p ? svcOf(U(p.steps[0]?.id)?.file ?? '') : null;
+  // a service header where the service changes (within new paths, and within old entry points)
+  const svcHead = (p, pi) => r.services?.length && pSvc(p) !== pSvc(ps.filter((q, i) => i < pi && q.affected === p.affected).at(-1)) ? `<div class="svch">${pSvc(p) ? svcChip(pSvc(p)) : '<span class="svc root"><i></i>repo root</span>'}</div>` : '';
   const main = ps.filter(p => !p.affected), aff = ps.filter(p => p.affected);
   // one screen, no page scroll: what it is about on top; the picture (or the step list) left; the code of the picked step right
   const left = ['steps', 'sys'].includes(S.left) ? S.left : 'map';
@@ -509,13 +538,14 @@ async function renderFlowPage(key) {
   const keep = ['.paths', '#dgm', '#sys', '#stepv'].map(q => [q, $(q)?.scrollTop, $(q)?.scrollLeft]);
   $('#view').innerHTML = `${about(r)}
     <div class="fp show-${left}"><section class="lpane">
-      <div class="ltabs"><button class="ghost${left === 'map' ? ' on' : ''}" data-left="map">How it works</button><button class="ghost${left === 'steps' ? ' on' : ''}" data-left="steps">Every step (${flat.length})</button><button class="ghost${left === 'sys' ? ' on' : ''}" data-left="sys" title="The whole system around this change: who calls it, what it calls, what data it touches">System</button></div>
+      <div class="ltabs"><button class="ghost maptab${left !== 'steps' ? ' on' : ''}" data-left="${S.mapView}">Map</button><button class="ghost steptab${left === 'steps' ? ' on' : ''}" data-left="steps" title="Every changed function, in the order to read it">Steps (${flat.length})</button>
+        <span class="seg mapv">${[['map', 'Story', 'What the change does, in plain words (drawn by Claude)'], ['sys', 'Parts', 'The real parts: who calls it, route → logic → data, and the service each is in']].map(([k, t, h]) => `<button class="ghost${left === k ? ' on' : ''}" data-left="${k}" title="${h}">${t}</button>`).join('')}</span></div>
       <div class="lbody lmap">${diagramHtml(r)}</div>
       <div class="lbody lsys"><div class="systool" id="systool"></div><div id="sys" class="diagram"></div></div>
       <nav class="lbody paths">
       ${main.length ? '' : aff.length ? '<div class="muted">No new entry points. The changed code runs from these existing ones:</div>' : '<div class="muted">No functions changed. See Files.</div>'}
-      ${ps.map((p, pi) => p.affected ? '' : (p.task && p.task !== ps[pi - 1]?.task ? `<div class="taskh"><b>${esc(p.task.title)}</b>${p.task.why ? `<span class="muted">${esc(p.task.why)}</span>` : ''}</div>` : '') + pathHtml(p, pi)).join('')}
-      ${aff.length ? `<details class="more affd"${(cur && ps[cur.pi].affected) || S.affOpen || !main.length ? ' open' : ''}><summary>${aff.length} old entry point${aff.length > 1 ? 's' : ''} that now run changed code</summary>${ps.map((p, pi) => p.affected ? pathHtml(p, pi) : '').join('')}</details>` : ''}
+      ${ps.map((p, pi) => p.affected ? '' : svcHead(p, pi) + (p.task && p.task !== ps[pi - 1]?.task ? `<div class="taskh"><b>${esc(p.task.title)}</b>${p.task.why ? `<span class="muted">${esc(p.task.why)}</span>` : ''}</div>` : '') + pathHtml(p, pi)).join('')}
+      ${aff.length ? `<details class="more affd"${(cur && ps[cur.pi].affected) || S.affOpen || !main.length ? ' open' : ''}><summary>${aff.length} old entry point${aff.length > 1 ? 's' : ''} that now run changed code</summary>${ps.map((p, pi) => p.affected ? svcHead(p, pi) + pathHtml(p, pi) : '').join('')}</details>` : ''}
       ${rest.length ? `<a class="restf" href="#/files/">+ ${rest.length} other changed file${rest.length > 1 ? 's' : ''} (no functions: ${esc([...new Set(rest.map(f => (LAYER[f.layer] ?? LAYER.other)[1]))].join(', '))})</a>` : ''}
     </nav></section><section class="stepv" id="stepv"></section></div>`;
   $('#view').classList.add('flowv');
@@ -526,9 +556,13 @@ async function renderFlowPage(key) {
 // the left pane: the picture or every step. The picture is drawn when it is shown (it needs its real size)
 async function showLeft(which) {
   S.left = which; store.set('left', which);
+  if (which !== 'steps') { S.mapView = which; store.set('mapView', which); }
   const fp = $('.fp'); if (!fp) return;
   for (const k of ['map', 'steps', 'sys']) fp.classList.toggle('show-' + k, which === k);
-  document.querySelectorAll('[data-left]').forEach(b => b.classList.toggle('on', b.dataset.left === which));
+  // two tabs (Map, Steps); Map shows its last view (Story or Parts)
+  const mt = $('.maptab'); if (mt) { mt.dataset.left = S.mapView; mt.classList.toggle('on', which !== 'steps'); }
+  $('.steptab')?.classList.toggle('on', which === 'steps');
+  document.querySelectorAll('.mapv [data-left]').forEach(b => b.classList.toggle('on', b.dataset.left === which));
   if (which === 'map' && !$('#dgm svg')) await drawDiagram($('#dgm'), S.review);
   if (which === 'sys' && !$('#sys svg')) await drawSystem();
   markDiagram();
@@ -537,7 +571,7 @@ async function showLeft(which) {
 // the box of the function you read is marked in the picture
 function markDiagram() {
   const id = S.stepId;
-  document.querySelectorAll('#dgm g.node').forEach(n => n.classList.toggle('dsel', n.dataset.unit === id));
+  document.querySelectorAll('#dgm g.node, #sys g.node').forEach(n => n.classList.toggle('dsel', !!id && (n.dataset.unit === id || !!n.dataset.units?.split(' ').includes(id))));
 }
 async function renderStep(cur, flat) {
   const ps = paths(), p = ps[cur.pi], u = U(cur.id), k = flat.indexOf(cur);
@@ -550,6 +584,7 @@ async function renderStep(cur, flat) {
   const risks = cur.si === 0 && p.f ? [...new Set([...taskRisks, p.f.risk, ...staticRisks(p.f.facts)].filter(Boolean))] : [];
   $('#stepv').innerHTML = `
     <div class="stephead"><h2>${esc(u.name)}</h2><span class="st st-${u.change ?? 'unchanged'}">${u.change ?? 'unchanged'}</span>${svcOf(u.file) ? svcChip(svcOf(u.file)) : ''}<a class="loc" data-file="${esc(u.file)}" data-line="${u.at ?? u.start}">${esc(u.file)}:${u.at ?? u.start}</a></div>
+    <div class="stepmeta">${metaChips(u)}</div>
     <div class="usum">${sayMark(u)}${esc(say(u))}</div>
     ${from.length || to.length ? `<div class="nbrs">${from.length ? `<span class="muted">Called by</span> ${from.slice(0, 4).map(x => link(x.id)).join(', ')}` : ''}${from.length && to.length ? ' <span class="arr">·</span> ' : ''}${to.length ? `<span class="muted">Calls</span> ${to.slice(0, 5).map(link).join(', ')}` : ''}</div>` : ''}
     <div id="stepcode"><div class="muted">Loading code…</div></div>
@@ -1247,12 +1282,12 @@ async function drawSystem() {
   el = $('#sys'); tool = $('#systool'); // the page may have been redrawn meanwhile
   const fu = focus && g.nodes?.find(n => n.id === focus);
   tool.innerHTML = `<span class="seg"><button class="ghost${tech ? '' : ' on'}" data-sysmode="plain">Plain words</button><button class="ghost${tech ? ' on' : ''}" data-sysmode="tech">Technical</button></span><button class="ghost" data-syswide title="Use the whole width (hides the code)">${S.sysWide ? '⤡ Narrow' : '⤢ Wider'}</button>
-    <span class="muted">${fu ? `Around <b>${esc(tech ? fu.name : human(fu.name.split('.').pop()))}</b> · 2 up, 2 down · <a data-file="${esc(fu.file)}"${fu.state === 'removed' ? '' : ` data-line="${fu.line}"`}>open its file →</a> · <a data-sysfocus="">← back to the change</a>` : `2 up (who calls it), 2 down (what it calls) · click a box to centre on it${g.left ? ` · <b>${g.left} more changed function${g.left > 1 ? 's' : ''} not drawn</b>: click one in Every step to centre on it` : ''}`}</span>`;
+    <span class="muted">${fu ? `Around <b>${esc(tech ? fu.name : human(fu.name.split('.').pop()))}</b> · 2 up, 2 down · <a data-file="${esc(fu.file)}"${fu.state === 'removed' ? '' : ` data-line="${fu.line}"`}>open its file →</a> · <a data-sysfocus="">← back to the change</a>` : `2 up (who calls it), 2 down (what it calls) · click a box to read it · double-click to centre on it${g.left ? ` · <b>${g.left} more changed function${g.left > 1 ? 's' : ''} not drawn</b>: click one in Every step to centre on it` : ''}`}</span>`;
   if (g.error || !g.nodes?.length) { el.innerHTML = `<div class="muted">${esc(g.error ?? 'No functions to draw.')}</div>`; return; }
   // before / after / diff: the same map at the base commit, now, or both with what was added (green), removed (red, dashed) and changed (blue)
   const moved = g.nodes.some(n => n.state !== 'same') || g.edges.some(e => e[2] !== 'same');
-  const when = moved ? S.sysWhen ?? 'diff' : 'after';
-  tool.insertAdjacentHTML('afterbegin', moved ? `<span class="seg">${[['before', 'Before'], ['after', 'After'], ['diff', 'Diff']].map(([k, t]) => `<button class="ghost${when === k ? ' on' : ''}" data-syswhen="${k}">${t}</button>`).join('')}</span>` : '');
+  const when = moved && S.sysWhen === 'before' ? 'before' : 'diff'; // Before | Now (now = what is there, with what changed marked)
+  tool.insertAdjacentHTML('afterbegin', moved ? `<span class="seg">${[['before', 'Before'], ['diff', 'Now']].map(([k, t]) => `<button class="ghost${when === k ? ' on' : ''}" data-syswhen="${k}">${t}</button>`).join('')}</span>` : '');
   if (moved && when === 'diff') tool.insertAdjacentHTML('beforeend', '<span class="dleg"><span class="lg new">added</span><span class="lg rem">removed</span><span class="lg chg">changed</span><span class="lg same">same</span></span>');
   const show = st => when === 'diff' || (when === 'before' ? st !== 'added' : st !== 'removed');
   const lines = ['flowchart TD'], clicks = {}, ids = new Map(), extra = new Map(), links = [], seen = new Set();
@@ -1352,9 +1387,11 @@ async function drawSystem() {
   el.querySelectorAll('g.node').forEach(n => {
     const m = /flowchart-(s\d+)-\d+$/.exec(n.id), id = m && clicks[m[1]];
     if (!id) return;
-    n.classList.add('dlink'); 
-    n.addEventListener('click', () => { S.sysFocus = id; S.sysFocusWt = S.wt; drawSystem(); showSysCode(g.nodes.find(x => x.id === id)); });
+    n.classList.add('dlink'); n.dataset.unit = id;
+    n.addEventListener('click', () => { S.stepId = id; markDiagram(); showSysCode(g.nodes.find(x => x.id === id)); });
+    n.addEventListener('dblclick', () => { S.sysFocus = id; S.sysFocusWt = S.wt; drawSystem(); });
   });
+  markDiagram();
 }
 // a box on the System map: its code on the right, changed or not (a step of the change opens as that step)
 async function showSysCode(n) {
