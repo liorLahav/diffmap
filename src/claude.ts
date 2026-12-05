@@ -37,14 +37,14 @@ export interface Job { state: 'idle' | 'running' | 'error'; error?: string; vers
 const jobs = new Map<string, Job>();
 export const jobOf = (key: string): Job => jobs.get(key) ?? { state: enabled ? 'idle' : 'error', error: enabled ? undefined : 'disabled (DIFFMAP_CLAUDE=0)', version: 0 };
 
-function ask(prompt: string, o: { cwd?: string; model?: string; args?: string[] } = {}): Promise<string> {
+function ask(prompt: string, o: { cwd?: string; model?: string; args?: string[]; env?: Record<string, string> } = {}): Promise<string> {
   // one-shot calls save no chat: it would land in the branch folder's chat list and hide the agent's own chat
   return askFull(prompt, { ...o, args: ['--no-session-persistence', ...(o.args ?? [])] }).then(r => r.result);
 }
-function askFull(prompt: string, o: { cwd?: string; model?: string; args?: string[] } = {}): Promise<{ result: string; session?: string }> {
+function askFull(prompt: string, o: { cwd?: string; model?: string; args?: string[]; env?: Record<string, string> } = {}): Promise<{ result: string; session?: string }> {
   return new Promise((res, rej) => {
     // default cwd=tmp so the repo's CLAUDE.md/hooks don't load; prompt via stdin (no arg-length limits)
-    const p = spawn('claude', ['-p', '--output-format', 'json', '--model', o.model ?? MODEL, ...(o.args ?? [])], { cwd: o.cwd ?? tmpdir(), shell: process.platform === 'win32', windowsHide: true });
+    const p = spawn('claude', ['-p', '--output-format', 'json', '--model', o.model ?? MODEL, ...(o.args ?? [])], { cwd: o.cwd ?? tmpdir(), env: o.env && { ...process.env, ...o.env }, shell: process.platform === 'win32', windowsHide: true });
     let out = '', err = '';
     p.stdout.on('data', d => (out += d));
     p.stderr.on('data', d => (err += d));
@@ -201,9 +201,11 @@ Return ONLY JSON: {"<line number>": "sentence", ...} for lines ${missing.join(',
 File: ${path}
 ${code}`;
     // no MCP servers, no skills, no user hooks: this call only reads the prompt, and each of those costs start-up time
-    const text = await ask(prompt, { model: process.env.DIFFMAP_LINE_MODEL ?? 'haiku', args: ['--strict-mcp-config', '--disable-slash-commands', '--setting-sources', 'project'] });
+    const text = await ask(prompt, { model: process.env.DIFFMAP_LINE_MODEL ?? 'haiku', args: ['--strict-mcp-config', '--disable-slash-commands', '--setting-sources', 'project'],
+      // no thinking: haiku spent ~90% of its output (and ~40s a chunk) thinking about one-line translations
+      env: { MAX_THINKING_TOKENS: '0' } });
     const json = JSON.parse(/\{[\s\S]*\}/.exec(text)?.[0] ?? '{}');
-    for (const i of missing) if (typeof json[i] === 'string') cache.lines![key(i)] = json[i];
+    for (const i of missing) if (typeof json[i] === 'string' && !/^skip\b/i.test(json[i])) cache.lines![key(i)] = json[i];
     save();
   })));
   return Object.fromEntries(want.filter(i => cache.lines![key(i)]).map(i => [i, cache.lines![key(i)]]));
