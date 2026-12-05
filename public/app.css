@@ -122,7 +122,7 @@ details.more > summary { cursor: pointer; color: var(--muted); margin: 14px 0 8p
 .ln.fxl .src { font-weight: 600; }
 .fxtag { margin-left: auto; position: sticky; right: 0; padding: 0 8px; font: 11px/19px 'Segoe UI', system-ui, sans-serif; color: var(--fxc); background: var(--bg); border-left: 1px solid color-mix(in srgb, var(--fxc) 40%, transparent); }
 .fx-db { --fxc: #e5c07b; } .fx-async { --fxc: #e06cc0; } .fx-http { --fxc: #4ec9b0; } .fx-route { --fxc: #4fc1ff; } .fx-migration { --fxc: #f48771; } .fx-guard { --fxc: #ff8a3d; } .fx-logic { --fxc: #9cdcfe; }
-.cut { color: #6e7681; background: #2e2d26; border-radius: 3px; padding: 0 2px; margin: 0 1px; cursor: help; font-weight: 400; }
+.cut { color: #6e7681; background: #2e2d26; border-radius: 3px; padding: 0 2px; margin: 0 1px; cursor: pointer; font-weight: 400; }
 .cut:hover { color: var(--bright); background: #3e3c34; }
 
 /* code reading pass: calmer added code, clearer hierarchy, thin scrollbars */

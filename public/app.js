@@ -7,7 +7,7 @@ const store = {
 };
 const S = {
   lint: new Map(), triage: {}, counted: {}, chat: null, pr: store.get('pr', null), prs: {}, minePRs: store.get('minePRs', true), side: store.get('side', 'local'), meLogin: store.get('me', ''), wts: [], roots: [], wt: new URLSearchParams(location.search).get('wt') || store.get('wt', null), base: '', review: null, files: new Map(), open: new Set(),
-  left: store.get('left', 'map'), sig: null, cv: -1, lastSigChange: 0, auto: store.get('auto', true), short: store.get('short', true), autoFired: null, fileMode: 'skim', filter: '',
+  left: store.get('left', 'map'), sig: null, cv: -1, lastSigChange: 0, auto: store.get('auto', true), short: store.get('short', false), autoFired: null, fileMode: 'skim', filter: '',
 };
 const U = id => S.review?.units[id];
 const say = u => u.note || u.ai || u.summary;
@@ -586,7 +586,7 @@ function effectOf(r, effects) {
   return null;
 }
 // each ⋯ in the coloured html gets the text it replaced as a tooltip
-const markCuts = (html, cut) => { let k = 0; return cut.length ? html.replace(/⋯/g, () => `<span class="cut" title="${esc(cut[k++] ?? '')}">⋯</span>`) : html; };
+const markCuts = (html, cut) => { let k = 0; return cut.length ? html.replace(/⋯/g, () => `<span class="cut" data-cut="${esc(cut[k++] ?? '')}">⋯</span>`) : html; };
 // apply server "shortenings" to rows: one-line spans become ⋯, long literals fold their lines into one
 function shorten(rows, shorts) {
   if (!S.short || !shorts?.length) return rows.map(r => ({ ...r, cut: [] }));
@@ -895,10 +895,10 @@ function popEl() { let p = $('#pspop'); if (!p) { document.body.insertAdjacentHT
 function popHide() { $('#pspop')?.classList.remove('on'); }
 function popShow(ln) {
   const src = ln.querySelector('.src'), t = PSEUDO.get(ln.closest('.code').dataset.path + ':' + ln.dataset.i);
-  const html = S.words ? src?.dataset.code : t && esc(t);
+  const cut = S.hoverCut?.dataset.cut, html = cut ? esc(cut) : S.words ? src?.dataset.code : t && esc(t);
   if (!html || document.body.classList.contains('ctrl')) return popHide();
   const p = popEl(), r = src.getBoundingClientRect(), indent = src.querySelector('.pseudo')?.getBoundingClientRect().left ?? r.left + (/^\s*/.exec(src.textContent)[0].length * 7.7);
-  p.className = S.words ? 'on is-code' : 'on';
+  p.className = S.words || cut ? 'on is-code' : 'on';
   p.innerHTML = html;
   const w = p.offsetWidth, h = p.offsetHeight;
   p.style.left = Math.max(8, Math.min(indent - 10, innerWidth - w - 8)) + 'px';
@@ -911,10 +911,10 @@ function setWords(on) {
   document.querySelectorAll('.code[data-ps="done"]').forEach(wordsIn);
 }
 const wordsSwitch = () => `<span class="seg wordsw"><button class="ghost${S.words ? '' : ' on'}" data-words="0" title="Show the code (W)">Code</button><button class="ghost${S.words ? ' on' : ''}" data-words="1" title="Show every line in plain words (W)">Words</button></span>`;
-document.addEventListener('click', e => { const b = e.target.closest('[data-words]'); if (b) setWords(b.dataset.words === '1'); });
+document.addEventListener('click', e => { const c = !e.ctrlKey && !e.metaKey && e.target.closest('.cut[data-cut]'); if (c) { S.short = false; store.set('short', false); popHide(); return route(true); } const b = e.target.closest('[data-words]'); if (b) setWords(b.dataset.words === '1'); });
 addEventListener('keydown', e => { if ((e.key === 'w' || e.key === 'W') && !e.ctrlKey && !e.metaKey && !e.altKey && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) && !document.activeElement?.isContentEditable) setWords(!S.words); });
 // code gets its words as soon as it is drawn (changed code is cached already, so this is quick)
-new MutationObserver(() => { if (S.review?.claude?.enabled === false) return; document.querySelectorAll('.code[data-path]:not([data-path=""]):not([data-ps])').forEach(loadPseudo); })
+new MutationObserver(() => { if (S.pick && !S.pick.code.isConnected) clearPick(); if (S.review?.claude?.enabled === false) return; document.querySelectorAll('.code[data-path]:not([data-path=""]):not([data-ps])').forEach(loadPseudo); })
   .observe(document.body, { childList: true, subtree: true });
 // rest on a branch in the sidebar: the server starts reading it and translating its changed code, so it is ready when you open it
 const warmedWt = new Set();
@@ -924,12 +924,13 @@ document.addEventListener('mouseover', e => {
   if (wt && !warmedWt.has(wt) && wt !== S.wt) S.warmT = setTimeout(() => { warmedWt.add(wt); api('/api/review', { wt }, { quiet: true }).catch(() => warmedWt.delete(wt)); }, 300);
 });
 document.addEventListener('mouseover', e => {
-  const ln = e.target.closest?.('.code .ln[data-i]');
-  if (ln === S.hoverLn) return;
+  const ln = e.target.closest?.('.code .ln[data-i]'), cut = e.target.closest?.('.cut');
+  if (ln === S.hoverLn && cut === S.hoverCut) return;
+  S.hoverCut = cut;
   S.hoverLn = ln; popHide();
   if (!ln || !getSelection().isCollapsed) return;
   const code = ln.closest('.code');
-  if (code.dataset.ps === 'done') popShow(ln);
+  if (cut || code.dataset.ps === 'done') popShow(ln);
   else if (!code.dataset.ps && S.review?.claude?.enabled) loadPseudo(code);
 });
 
