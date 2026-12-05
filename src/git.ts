@@ -20,7 +20,7 @@ const sha1 = (s: string) => createHash('sha1').update(s).digest('hex');
 
 export interface Worktree { path: string; repo: string; branch: string; changes: number; ahead: number }
 export interface Base { from: string; to?: string; label: string }
-export interface DiffFile { path: string; status: 'A' | 'M' | 'D' | 'R'; add: number; del: number; rows?: Row[]; binary?: boolean; /** R: its path before */ from?: string }
+export interface DiffFile { path: string; status: 'A' | 'M' | 'D' | 'R'; add: number; del: number; rows?: Row[]; binary?: boolean; /** over BIG_FILE bytes: listed, its text never read */ big?: boolean; /** R: its path before */ from?: string }
 
 const SKIP_DIRS = new Set(['node_modules', 'AppData', 'Application Data', 'anaconda3', 'miniconda3', 'Library', 'OneDrive', 'Music', 'Videos', 'Pictures']);
 
@@ -108,10 +108,9 @@ export async function signature(wt: string, base: Base): Promise<string> {
 export async function collectDiff(wt: string, base: Base): Promise<Map<string, DiffFile>> {
   const files = new Map<string, DiffFile>();
   // -M: a moved file is one file (its old text vs new), not a delete + an add. -z: paths come raw, no quoting
-  const [names, numstat, unified] = await Promise.all([
+  const [names, numstat] = await Promise.all([
     git(wt, ['diff', '-M', '--name-status', '-z', ...range(base)]),
     git(wt, ['diff', '-M', '--numstat', '-z', ...range(base)]),
-    git(wt, ['diff', '-M', '--no-color', '--no-ext-diff', '-U1000000', ...range(base), '--', '.', ...EXCLUDE]),
   ]);
   // status from git itself (binary and excluded files have no rows to tell it): "M\0path\0" or "R097\0old\0new\0"
   const ns = names.split('\0');
@@ -130,12 +129,16 @@ export async function collectDiff(wt: string, base: Base): Promise<Map<string, D
     const f = files.get(p);
     if (f) Object.assign(f, { add: +m[1] || 0, del: +m[2] || 0, binary: m[1] === '-' });
   }
+  // a huge file (a .har, a data dump) is listed but never read: its whole text in one diff ran the server out of memory
+  const big = await bigFiles(wt, base, [...files.values()].flatMap(f => (f.from ? [f.path, f.from] : [f.path])));
+  for (const f of files.values()) if (big.has(f.path) || (f.from && big.has(f.from))) f.big = true;
+  const unified = await git(wt, ['diff', '-M', '--no-color', '--no-ext-diff', '-U1000000', ...range(base), '--', '.', ...EXCLUDE, ...[...big].map(p => `:(exclude,literal)${p}`)]);
   for (const [path, f] of parseUnified(unified)) {
     const cur = files.get(path) ?? { path, status: f.status, add: 0, del: 0 };
     files.set(path, { ...cur, rows: f.rows });
   }
   // a pure move has no hunks: its rows are the whole file, unchanged
-  for (const f of files.values()) if (f.status === 'R' && !f.rows?.length && !f.binary) {
+  for (const f of files.values()) if (f.status === 'R' && !f.rows?.length && !f.binary && !f.big) {
     let text = '';
     if (base.to) text = await tryGit(wt, ['show', `${base.to}:${f.path}`]);
     else try { text = readFileSync(join(wt, f.path), 'utf8'); } catch { /* gone meanwhile */ }
@@ -146,7 +149,9 @@ export async function collectDiff(wt: string, base: Base): Promise<Map<string, D
   }
   if (!base.to) for (const p of await untracked(wt)) {
     let text = '';
-    try { if (statSync(join(wt, p)).size < 1_000_000) text = readFileSync(join(wt, p), 'utf8'); } catch { continue; }
+    let size = 0;
+    try { size = statSync(join(wt, p)).size; if (size < 1_000_000) text = readFileSync(join(wt, p), 'utf8'); } catch { continue; }
+    if (size >= 1_000_000) { files.set(p, { path: p, status: 'A', add: 0, del: 0, big: true }); continue; }
     if (text.includes('\0')) { files.set(p, { path: p, status: 'A', add: 0, del: 0, binary: true }); continue; }
     const lines = text.replace(/\r/g, '').split('\n');
     if (lines.at(-1) === '') lines.pop();
@@ -156,6 +161,23 @@ export async function collectDiff(wt: string, base: Base): Promise<Map<string, D
     });
   }
   return files;
+}
+
+export const BIG_FILE = 2_000_000;
+/** changed paths over BIG_FILE bytes on either side (base commit, or now: the commit or the working tree) */
+async function bigFiles(wt: string, base: Base, paths: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (let i = 0; i < paths.length; i += 200) {
+    const chunk = paths.slice(i, i + 200);
+    for (const rev of base.to ? [base.from, base.to] : [base.from]) {
+      // "<mode> blob <sha> <size>\t<path>"
+      for (const l of (await tryGit(wt, ['ls-tree', '-l', '-z', rev, '--', ...chunk])).split('\0')) {
+        const m = /^\S+ blob \S+\s+(\d+)\t(.*)$/.exec(l); if (m && +m[1] > BIG_FILE) out.add(m[2]);
+      }
+    }
+    if (!base.to) for (const p of chunk) try { if (statSync(join(wt, p)).size > BIG_FILE) out.add(p); } catch { /* deleted */ }
+  }
+  return out;
 }
 
 /** git prints paths with ", \, tab or newline as "C-style quoted"; paths with spaces get a trailing tab in ---/+++ lines */

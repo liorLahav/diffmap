@@ -677,7 +677,7 @@ async function renderFiles(path) {
   const fd = await fileData(path).catch(e => ({ error: e.message }));
   const body = $('#fbody');
   if (mine !== S.fileSeq || !body) return;
-  if (fd.error || !fd.loaded) { body.innerHTML = `<div class="empty">${esc(fd.error ?? (meta?.binary ? 'Binary file.' : meta ? 'Not shown here (generated, lock or very large file). Full diff shows it.' : 'Not found in this repo.'))}</div>`; return; }
+  if (fd.error || !fd.loaded) { body.innerHTML = `<div class="empty">${esc(fd.error ?? (meta?.binary ? 'Binary file.' : meta?.big ? 'Too big to show (over 2 MB): diffmap lists it but never reads it.' : meta ? 'Not shown here (generated, lock or very large file). Full diff shows it.' : 'Not found in this repo.'))}</div>`; return; }
   if (S.fileMode === 'diff' && meta) return showMonaco(body, fd);
   // a jump to a line (Ctrl+click, Ctrl+P) opens the block that holds it, even in an unchanged file
   const line = +new URLSearchParams(location.hash.split('?')[1] ?? '').get('line'), at = line ? fd.rows.findIndex(x => x.t !== '-' && x.n === line) : -1;

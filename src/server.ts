@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import type { ServerResponse } from 'node:http';
-import { readFileSync, writeFileSync, statSync, existsSync, cpSync, mkdirSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, statSync, openSync, readSync, closeSync, existsSync, cpSync, mkdirSync, readdirSync } from 'node:fs';
 import { join, normalize, extname, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -23,13 +23,23 @@ const SKILL_SRC = join(ROOT, 'skill', 'diffmap-notes'), SKILL_DST = join(homedir
 // the agent's own chat for a branch folder: Claude Code saves each chat as ~/.claude/projects/<folder, non-alphanumerics as "-">/<id>.jsonl.
 // The newest one that edited files is the agent's (diffmap's own runs save no chat). ponytail: memo by the folder's file list + mtimes
 const sessMemo = new Map<string, { key: string; id?: string }>();
+// does a file contain this? read 1 MB at a time and stop at the first hit (chat logs grow past 100 MB: never read one whole)
+function fileHas(path: string, re: RegExp): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, 'r');
+    const buf = Buffer.alloc(1 << 20); let tail = '';
+    for (let n; (n = readSync(fd, buf, 0, buf.length, null)) > 0;) { const s = tail + buf.toString('utf8', 0, n); if (re.test(s)) return true; tail = s.slice(-200); }
+    return false;
+  } catch { return false; } finally { if (fd !== undefined) closeSync(fd); }
+}
 function agentSession(wt: string): string | undefined {
   const dir = join(homedir(), '.claude', 'projects', resolve(wt).replace(/[^A-Za-z0-9]/g, '-'));
   let files: { f: string; t: number }[];
   try { files = readdirSync(dir).filter(f => /^[0-9a-f-]{36}\.jsonl$/.test(f)).map(f => ({ f, t: statSync(join(dir, f)).mtimeMs })).sort((a, b) => b.t - a.t).slice(0, 15); } catch { return undefined; }
   const key = files.map(x => x.f + x.t).join();
   if (sessMemo.get(wt)?.key === key) return sessMemo.get(wt)!.id;
-  const hit = files.find(x => { try { return /"name":"(Edit|MultiEdit|Write)"/.test(readFileSync(join(dir, x.f), 'utf8')); } catch { return false; } });
+  const hit = files.find(x => fileHas(join(dir, x.f), /"name":"(Edit|MultiEdit|Write)"/));
   const id = hit?.f.slice(0, 36);
   sessMemo.set(wt, { key, id });
   return id;
@@ -191,7 +201,7 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
     };
   }
   const fileList = [...diff.values()].map(d => ({
-    path: d.path, status: d.status, from: d.from, add: d.add, del: d.del, binary: !!d.binary, loaded: !!d.rows,
+    path: d.path, status: d.status, from: d.from, add: d.add, del: d.del, binary: !!d.binary, big: !!d.big, loaded: !!d.rows,
     kind: fileKind(d.path, files.get(d.path)), layer: layerOf(d.path, files.get(d.path)),
   }));
   const prN = /^pr:(\d+)$/.exec(baseSpec.trim())?.[1];
@@ -295,8 +305,9 @@ function fileView(r: Review, wt: string, path: string, known = false) {
     // unchanged file reached by a flow: show it as plain context
     const info = r.files.get(path);
     if (!info && !known) return undefined;
+    if (statSync(join(wt, path)).size > 1_000_000) return null; // too big: never read whole
     const text = readFileSync(join(wt, path), 'utf8');
-    if (text.length > 1_000_000 || text.includes('\0')) return null; // ponytail: binary sniff = NUL byte
+    if ( text.includes('\0')) return null; // ponytail: binary sniff = NUL byte
     rows = text.replace(/\r/g, '').split('\n').map((s, i) => ({ t: ' ' as const, o: i + 1, n: i + 1, s }));
     if (info) sk = skim(info, rows);
   }

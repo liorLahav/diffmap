@@ -37,3 +37,20 @@ test('a typo in Compare to is an error, not "every file added"', async () => {
   await assert.rejects(resolveBase(d, 'nosuchref'), /unknown branch or commit "nosuchref"/);
   assert.equal((await resolveBase(d, 'HEAD')).label, 'uncommitted changes');
 });
+
+test('a file over 2 MB (a .har) is listed but never read', async () => {
+  const d = mkdtempSync(join(tmpdir(), 'dm-git-'));
+  const g = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.example', ...a], { cwd: d });
+  g('init', '-q'); writeFileSync(join(d, 'a.ts'), 'x\n'); g('add', '.'); g('commit', '-qm', 'base');
+  const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: d }).toString().trim();
+  writeFileSync(join(d, 'net.har'), '{"entries":[\n' + 'x'.repeat(100) + ',\n'.repeat(1) + ('{"a":1},\n').repeat(300_000) + ']}\n');
+  writeFileSync(join(d, 'a.ts'), 'y\n');
+  g('add', '.'); g('commit', '-qm', 'har');
+  const files = await collectDiff(d, { from: base, to: 'HEAD', label: '' });
+  const har = files.get('net.har')!;
+  assert.deepEqual([har.status, har.big, har.rows], ['A', true, undefined]);
+  assert.equal(files.get('a.ts')!.rows!.length, 2); // small files still read
+  writeFileSync(join(d, 'net.har'), '{}'.repeat(1_200_000)); // working tree: big on disk
+  const now = await collectDiff(d, { from: base, label: '' });
+  assert.equal(now.get('net.har')!.big, true);
+});
