@@ -560,5 +560,17 @@ body.loading::before { opacity: 1; animation: loadbar 1s linear infinite; }
 .systool .seg { display: inline-flex; gap: 8px; margin-right: 14px; } .systool .dleg { margin-left: 0; }
 .fscope { display: flex; gap: 10px; margin-bottom: 6px; }
 .sysc { margin-bottom: 8px; } .sysc a { cursor: pointer; color: var(--accent); font-size: 12px; } .sysc p { margin: 4px 0 0; }
-.svcs { margin: 2px 0 6px; font-size: 13px; } .svcs .muted { font-size: 11.5px; }
-.svc { font-size: 11px; padding: 1px 7px; border-radius: 9px; border: 1px solid #f0b42966; color: #f0b429; margin-right: 6px; }
+/* a service: one chip everywhere, coloured by service (dot + name, then a quiet count) */
+.svcs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 8px; }
+.svcs .lbl { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-right: 4px; }
+.svc { --sv: var(--muted); display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px; border-radius: 6px; font-size: 12px; font-weight: 600; color: var(--bright);
+  background: color-mix(in oklab, var(--sv) 12%, transparent); border: 1px solid color-mix(in oklab, var(--sv) 40%, transparent); white-space: nowrap; }
+.svc i { width: 7px; height: 7px; border-radius: 50%; background: var(--sv); flex: none; }
+.svc em { font-style: normal; font-weight: 400; color: var(--muted); font-size: 11.5px; }
+a.svc { cursor: pointer; text-decoration: none; transition: transform var(--m-in, 150ms) cubic-bezier(.2, .8, .2, 1), background-color 150ms, border-color 150ms; }
+a.svc:hover { transform: translateY(-2px); background: color-mix(in oklab, var(--sv) 20%, transparent); border-color: var(--sv); }
+a.svc:active { transform: translateY(0) scale(.97); }
+a.svc:focus-visible { outline: 2px solid var(--sv); outline-offset: 2px; }
+.stephead .svc { height: 20px; font-size: 11.5px; margin-right: 6px; }
+#sys .cluster-label .nodeLabel, #sys .cluster-label span { font-size: 11px; font-weight: 700; letter-spacing: .08em; }
+@media (prefers-reduced-motion: reduce) { a.svc { transition: none; } a.svc:hover { transform: none; } }

@@ -278,7 +278,7 @@ const short = (s, n = 70) => (s && s.length > n ? s.slice(0, n - 1) + '…' : s 
 
 // ---------- the diagram: how the code works, before any code. Claude's in plain words (a fix: old path red, new path green),
 // else one drawn from the call graph. Click a box to read its code below.
-mermaid.initialize({ startOnLoad: false, theme: 'base', securityLevel: 'loose', flowchart: { htmlLabels: true, curve: 'basis', useMaxWidth: true, nodeSpacing: 28, rankSpacing: 38, padding: 12 },
+mermaid.initialize({ startOnLoad: false, theme: 'base', securityLevel: 'loose', flowchart: { htmlLabels: true, curve: 'basis', useMaxWidth: true, nodeSpacing: 28, rankSpacing: 38, padding: 12, subGraphTitleMargin: { top: 6, bottom: 10 } },
   themeVariables: { fontSize: '14px', fontFamily: "Outfit, system-ui, sans-serif", background: '#201f19', primaryColor: '#313029', primaryTextColor: '#dfdedb', primaryBorderColor: '#4a483f', lineColor: '#7a776c', edgeLabelBackground: '#201f19', tertiaryColor: '#201f19' } });
 const ML = s => String(s ?? '').replace(/"/g, "'").replace(/[<>]/g, '').replace(/#/g, '♯');
 const SHAPE = { start: ['(["', '"])'], decision: ['{{"', '"}}'], data: ['[("', '")]'], screen: ['[/"', '"/]'], outside: ['>"', '"]'], step: ['["', '"]'] };
@@ -439,10 +439,16 @@ function problemsIn(u, ign = ignored()) {
 }
 // a monorepo: which services (folders with their own package.json, go.mod…) the change edits
 const svcOf = f => (S.review?.services ?? []).find(d => f.startsWith(d + '/')) ?? '';
+// one look for a service everywhere (header, step, map): its own colour, picked from its folder so it never changes.
+// None of them is green, red, blue or amber: those already mean added, removed, changed and the box in focus
+const SVC_HUES = ['#d4895a', '#6fc7d4', '#c9b07a', '#c9828f', '#a8b866', '#8fa3b8'];
+const svcHue = d => SVC_HUES[[...d].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % SVC_HUES.length];
+const svcChip = (d, more = '', tag = 'span') => `<${tag} class="svc" style="--sv:${svcHue(d)}" title="${esc(d)}"${tag === 'a' ? ` data-svcfiles="${esc(d)}"` : ''}><i></i>${esc(d.split('/').pop())}${more ? `<em>${esc(more)}</em>` : ''}</${tag}>`;
 function svcLine(r) {
-  const hit = [...new Set(r.files.map(f => svcOf(f.path)))];
-  if (!r.services?.length || !hit.length) return '';
-  return `<p class="svcs">Changed in ${hit.map(d => d ? `<b title="${esc(d)}">${esc(d.split('/').pop())}</b> <span class="muted">${esc(d)}</span>` : '<b>repo root</b>').join(' · ')}</p>`;
+  if (!r.services?.length) return '';
+  const by = new Map(); for (const f of r.files) { const d = svcOf(f.path); by.set(d, (by.get(d) ?? 0) + 1); }
+  if (!by.size) return '';
+  return `<div class="svcs"><span class="lbl">Services</span>${[...by].map(([d, n]) => d ? svcChip(d, `${n} file${n > 1 ? 's' : ''}`, 'a') : `<span class="svc root"><i></i>repo root<em>${n}</em></span>`).join('')}</div>`;
 }
 function about(r) {
   const n = r.notes, c = r.claude;
@@ -540,7 +546,7 @@ async function renderStep(cur, flat) {
   const taskRisks = cur.si === 0 && p.task && ps.findIndex(x => x.task === p.task) === cur.pi ? p.task.risks ?? [] : [];
   const risks = cur.si === 0 && p.f ? [...new Set([...taskRisks, p.f.risk, ...staticRisks(p.f.facts)].filter(Boolean))] : [];
   $('#stepv').innerHTML = `
-    <div class="stephead"><h2>${esc(u.name)}</h2><span class="st st-${u.change ?? 'unchanged'}">${u.change ?? 'unchanged'}</span>${svcOf(u.file) ? `<span class="svc" title="service: ${esc(svcOf(u.file))}">${esc(svcOf(u.file).split('/').pop())}</span>` : ''}<a class="loc" data-file="${esc(u.file)}" data-line="${u.start}">${esc(u.file)}:${u.start}</a></div>
+    <div class="stephead"><h2>${esc(u.name)}</h2><span class="st st-${u.change ?? 'unchanged'}">${u.change ?? 'unchanged'}</span>${svcOf(u.file) ? svcChip(svcOf(u.file)) : ''}<a class="loc" data-file="${esc(u.file)}" data-line="${u.start}">${esc(u.file)}:${u.start}</a></div>
     <div class="usum">${sayMark(u)}${esc(say(u))}</div>
     ${from.length || to.length ? `<div class="nbrs">${from.length ? `<span class="muted">Called by</span> ${from.slice(0, 4).map(x => link(x.id)).join(', ')}` : ''}${from.length && to.length ? ' <span class="arr">·</span> ' : ''}${to.length ? `<span class="muted">Calls</span> ${to.slice(0, 5).map(link).join(', ')}` : ''}</div>` : ''}
     <div id="stepcode"><div class="muted">Loading code…</div></div>
@@ -1018,7 +1024,7 @@ document.addEventListener('click', async e => {
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-step],[data-left],[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-saveprompt],[data-prmine],[data-side],[data-notes],[data-pr],[data-ask-repo],[data-ask],[data-chatnew],[data-chatclose],[data-wt],[data-file],[data-open],[data-mode],[data-fscope],[data-rmroot],#sumBtn');
+  const t = e.target.closest('[data-step],[data-left],[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-saveprompt],[data-prmine],[data-side],[data-notes],[data-pr],[data-ask-repo],[data-ask],[data-chatnew],[data-chatclose],[data-wt],[data-file],[data-open],[data-mode],[data-fscope],[data-svcfiles],[data-rmroot],#sumBtn');
   if (!t) return;
   if (t.dataset.step) return selectStep(t.dataset.step);
   if (t.dataset.left) return showLeft(t.dataset.left);
@@ -1043,6 +1049,7 @@ document.addEventListener('click', async e => {
   if (t.dataset.file) return goFile(t.dataset.file, t.dataset.line);
   if (t.dataset.mode) { S.fileMode = t.dataset.mode; return route(true); }
   if (t.dataset.fscope) { S.fileScope = t.dataset.fscope; return route(true); }
+  if (t.dataset.svcfiles) { S.filter = t.dataset.svcfiles + '/'; S.fileScope = 'changed'; return go('#/files/'); }
   if (t.dataset.rmroot) return saveRoots(S.roots.filter(r => r !== t.dataset.rmroot));
   if (t.id === 'sumBtn') { S.autoFired = S.sig; return summarizeNow(); }
   if (t.dataset.open) {
@@ -1235,17 +1242,22 @@ async function drawSystem() {
       } else if (f.kind === 'db' || f.kind === 'http' || f.kind === 'publish') {
         const dk = 'D' + nid(f.kind + ':' + f.target);
         const said = tech ? f.target : f.kind === 'db' ? human(f.target) + ' data' : f.kind === 'http' ? 'outside: ' + pathOf(f.target).replace(/^\/$/, f.target) : human(f.target);
-        if (!extra.has(dk)) { extra.set(dk, 1); const t = ML(said); lines.push(f.kind === 'db' ? `${dk}[("${t}")]:::data` : f.kind === 'http' ? `${dk}>"${t}"]:::outside` : `${dk}[/"${t}"/]:::outside`); }
+        if (!extra.has(dk)) { const t = ML(said); extra.set(dk, { def: f.kind === 'db' ? `${dk}[("${t}")]:::data` : f.kind === 'http' ? `${dk}>"${t}"]:::outside` : `${dk}[/"${t}"/]:::outside`, users: new Set() }); }
+        extra.get(dk).users.add(n.service);
         link(`${k} -- ${f.kind === 'db' ? (f.op === 'write' ? 'writes' : 'reads') : f.kind === 'http' ? 'calls' : 'sends'} --> ${dk}`, st);
       }
     }
   }
+  // a table or outside call only one service uses sits inside that service; a shared one sits between them
+  for (const v of extra.values()) if (v?.def) v.users.size === 1 ? put([...v.users][0], v.def) : lines.push(v.def);
   const shown = new Set(shownN.map(n => n.id));
   for (const [a, b, st] of g.edges) if (shown.has(a) && shown.has(b) && show(st)) link(`${nid(a)} --> ${nid(b)}`, st);
   // the service boxes go first (links only count after them, so linkStyle numbers stay right); a service the change touches is outlined
-  if (grouped) lines.splice(1, 0, ...svcList.flatMap(s => { const hit = shownN.some(n => n.service === s && n.state !== 'same');
-    return [`subgraph ${svcId(s)}["${ML(tech ? s : svcName(s) + ' service' + (hit ? ' · changed here' : ''))}"]`, 'direction TB', ...inSvc.get(s), 'end',
-      `style ${svcId(s)} fill:#1f1e1a,stroke:${hit ? '#f0b429' : '#4a4840'},stroke-width:${hit ? 2 : 1}px,color:#e8e6df`]; }));
+  // each service a tinted frame in its own colour; its label says how much of it the change touches. Untouched services the change only uses: dashed
+  if (grouped) lines.splice(1, 0, ...svcList.flatMap(s => { const n = shownN.filter(x => x.service === s && x.state !== 'same').length, h = svcHue(s);
+    return [`subgraph ${svcId(s)}["${ML((tech ? s : svcName(s)).toUpperCase())}  ·  ${n ? `${n} changed` : 'used'}"]`, 'direction TB', ...inSvc.get(s), 'end',
+      `style ${svcId(s)} fill:${h}12,stroke:${h}${n ? 'cc' : '66'},stroke-width:${n ? 1.5 : 1}px${n ? '' : ',stroke-dasharray:5 4'},color:${h}`]; }));
+
   links.forEach((st, k) => { if (st === 'removed') lines.push(`linkStyle ${k} stroke:#f85149,stroke-width:2px,stroke-dasharray:6 4`); if (st === 'added') lines.push(`linkStyle ${k} stroke:#3fb950,stroke-width:2.5px`); });
   const src = lines.join('\n') + DEFS + '\nclassDef focus fill:#3a2a10,stroke:#f0b429,stroke-width:3px,color:#fff4dc';
   try { const { svg } = await mermaid.render('sy' + (++mmId), src); el.innerHTML = svg; }
