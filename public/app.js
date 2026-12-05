@@ -1371,25 +1371,43 @@ function io(sig) {
   const gives = /^(void|undefined|never|unknown|any)?$/.test(ret) ? '' : fieldsOf(ret)?.join(', ') ?? clip(ret, 3);
   return { gets: gets.slice(0, 4), gives };
 }
+// what is open on the whole-system map, per branch folder (remembered)
+function sysOpen(set) {
+  const all = store.get('sysOpen', {});
+  if (set) { all[S.wt] = [...set]; store.set('sysOpen', all); }
+  return new Set(all[S.wt] ?? []);
+}
+document.addEventListener('click', e => {
+  const v = e.target.closest('[data-sysview]'); if (v) { S.sysView = v.dataset.sysview; store.set('sysView', S.sysView); return drawSystem(); }
+  const c = e.target.closest('[data-sysclose]'); if (!c) return;
+  const k = c.dataset.sysclose, open = sysOpen();
+  // fold a part: and everything opened inside it
+  sysOpen(k === '*' ? new Set() : new Set([...open].filter(p => p !== k && !p.startsWith(k + '/'))));
+  drawSystem();
+});
 async function drawSystem() {
   let el = $('#sys'), tool = $('#systool');
   if (!el) return;
   // only the newest draw lands: fast clicks (mode, box, branch) start several, and an older one must never paint over a newer one
   const mine = S.sysSeq = (S.sysSeq ?? 0) + 1;
   if (!el.querySelector('svg')) el.innerHTML = '<div class="muted sysload">Drawing the map…</div>';
-  const tech = S.sysMode === 'tech', focus = S.sysFocus && S.sysFocusWt === S.wt ? S.sysFocus : '';
-  const g = await api('/api/graph', { ...P(), focus, up: 2, down: 2 }, { quiet: true }).catch(e => ({ error: e.message }));
+  // Whole system: services first, each click opens a part a level deeper. Around the change: the functions 2 calls up and down from it
+  const whole = S.sysView !== 'around', open = sysOpen();
+  const tech = S.sysMode === 'tech', focus = !whole && S.sysFocus && S.sysFocusWt === S.wt ? S.sysFocus : '';
+  const g = await (whole ? api('/api/system', { ...P(), open: JSON.stringify([...open]) }, { quiet: true }) : api('/api/graph', { ...P(), focus, up: 2, down: 2 }, { quiet: true })).catch(e => ({ error: e.message }));
   if (mine !== S.sysSeq || !$('#sys')) return;
   el = $('#sys'); tool = $('#systool'); // the page may have been redrawn meanwhile
   const fu = focus && g.nodes?.find(n => n.id === focus);
-  tool.innerHTML = `<span class="seg"><button class="ghost${tech ? '' : ' on'}" data-sysmode="plain">Plain words</button><button class="ghost${tech ? ' on' : ''}" data-sysmode="tech">Technical</button></span><button class="ghost" data-syswide title="Use the whole width (hides the code)">${S.fold === 'code' ? '⤡ Narrow' : '⤢ Wider'}</button><button class="ghost${S.sysFit ? ' on' : ''}" data-sysfit title="Shrink the whole map to fit this pane (off: real size, scroll to move)">⛶ Fit</button>
-    <span class="muted">${fu ? `Around <b>${esc(tech ? fu.name : human(fu.name.split('.').pop()))}</b> · 2 up, 2 down · <a data-file="${esc(fu.file)}"${fu.state === 'removed' ? '' : ` data-line="${fu.line}"`}>open its file →</a> · <a data-sysfocus="">← back to the change</a>` : `2 up (who calls it), 2 down (what it calls) · click a box to centre on it${g.left ? ` · <b>${g.left} more changed function${g.left > 1 ? 's' : ''} not drawn</b>: click one in Every step to centre on it` : ''}`}</span>`;
-  if (g.error || !g.nodes?.length) { el.innerHTML = `<div class="muted">${esc(g.error ?? 'No functions to draw.')}</div>`; return; }
+  const viewSeg = `<span class="seg"><button class="ghost${whole ? ' on' : ''}" data-sysview="whole" title="Every service; click a part to open it">Whole system</button><button class="ghost${whole ? '' : ' on'}" data-sysview="around" title="The functions 2 calls up and down from the change">Around the change</button></span>`;
+  tool.innerHTML = viewSeg + `<span class="seg"><button class="ghost${tech ? '' : ' on'}" data-sysmode="plain">Plain words</button><button class="ghost${tech ? ' on' : ''}" data-sysmode="tech">Technical</button></span><button class="ghost" data-syswide title="Use the whole width (hides the code)">${S.fold === 'code' ? '⤡ Narrow' : '⤢ Wider'}</button><button class="ghost${S.sysFit ? ' on' : ''}" data-sysfit title="Shrink the whole map to fit this pane (off: real size, scroll to move)">⛶ Fit</button>
+    <span class="muted">${whole ? `The whole system${g.total ? ` (${g.total} functions)` : ''}: click a part to open it, a function to read it` : fu ? `Around <b>${esc(tech ? fu.name : human(fu.name.split('.').pop()))}</b> · 2 up, 2 down · <a data-file="${esc(fu.file)}"${fu.state === 'removed' ? '' : ` data-line="${fu.line}"`}>open its file →</a> · <a data-sysfocus="">← back to the change</a>` : `2 up (who calls it), 2 down (what it calls) · click a box to centre on it${g.left ? ` · <b>${g.left} more changed function${g.left > 1 ? 's' : ''} not drawn</b>: click one in Every step to centre on it` : ''}`}</span>`;
+  if (whole && g.opened?.length) tool.insertAdjacentHTML('beforeend', `<div class="sysgrps"><span class="muted">Open:</span>${g.opened.map(k => `<a class="sysgrp on" data-sysclose="${esc(k)}" title="Fold it back">${esc(tech ? k : k.split('/').pop())} ✕</a>`).join('')}<a data-sysclose="*">fold all</a></div>`);
+  if (g.error || !(g.nodes?.length || g.parts?.length)) { el.innerHTML = `<div class="muted">${esc(g.error ?? 'No functions to draw.')}</div>`; return; }
   // before / after / diff: the same map at the base commit, now, or both with what was added (green), removed (red, dashed) and changed (blue)
-  const moved = g.nodes.some(n => n.state !== 'same') || g.edges.some(e => e[2] !== 'same');
-  const when = moved ? S.sysWhen ?? 'diff' : 'after';
+  const moved = !whole && (g.nodes.some(n => n.state !== 'same') || g.edges.some(e => e[2] !== 'same'));
+  const when = whole ? 'diff' : moved ? S.sysWhen ?? 'diff' : 'after';
   tool.insertAdjacentHTML('afterbegin', moved ? `<span class="seg">${[['before', 'Before'], ['after', 'After'], ['diff', 'Diff']].map(([k, t]) => `<button class="ghost${when === k ? ' on' : ''}" data-syswhen="${k}">${t}</button>`).join('')}</span>` : '');
-  if (moved && when === 'diff') tool.insertAdjacentHTML('beforeend', '<span class="dleg"><span class="lg new">added</span><span class="lg rem">removed</span><span class="lg chg">changed</span><span class="lg same">same</span></span>');
+  if (whole || (moved && when === 'diff')) tool.insertAdjacentHTML('beforeend', '<span class="dleg"><span class="lg new">added</span><span class="lg rem">removed</span><span class="lg chg">changed</span><span class="lg same">same</span></span>');
   const show = st => when === 'diff' || (when === 'before' ? st !== 'added' : st !== 'removed');
   const lines = ['flowchart TD'], clicks = {}, ids = new Map(), extra = new Map(), links = [], seen = new Set();
   const link = (l, st) => { if (seen.has(l)) return; seen.add(l); lines.push(l); links.push(when === 'diff' ? st : 'same'); };
@@ -1407,8 +1425,9 @@ async function drawSystem() {
     for (let grew = true; grew;) { grew = false; for (const [a, b, st] of g.edges) if (show(st) && live.has(a) && live.has(b) && ok.has(a) !== ok.has(b)) { ok.add(a); ok.add(b); grew = true; } }
     shownN = shownN.filter(n => ok.has(n.id));
   }
-  if (!shownN.length) { el.innerHTML = `<div class="muted">${focus ? `<b>${esc(fu?.name ?? 'This function')}</b> does not exist ${when === 'before' ? 'before' : 'after'} the change. Switch to Diff, or <a data-sysfocus="">go back to the change</a>.` : 'Nothing to draw in this view.'}</div>`; return; }
-  const svcList = [...new Set(shownN.map(n => n.service).filter(Boolean))], grouped = svcList.length > 0;
+  if (!shownN.length && !g.parts?.length) { el.innerHTML = `<div class="muted">${focus ? `<b>${esc(fu?.name ?? 'This function')}</b> does not exist ${when === 'before' ? 'before' : 'after'} the change. Switch to Diff, or <a data-sysfocus="">go back to the change</a>.` : 'Nothing to draw in this view.'}</div>`; return; }
+  // a service you opened is a frame around what is inside it; a closed one is a box of its own
+  const svcList = [...new Set([...shownN.map(n => n.service), ...(g.parts ?? []).filter(p => p.level !== 'service').map(p => p.service)].filter(Boolean))], grouped = svcList.length > 0;
   const svcId = s => 'SVC' + svcList.indexOf(s), svcName = s => s.split('/').pop();
   const inSvc = new Map(svcList.map(s => [s, []]));
   const put = (svc, l) => (grouped && svc ? inSvc.get(svc) : lines).push(l);
@@ -1434,7 +1453,7 @@ async function drawSystem() {
   const title = n => dup2.has(title1(n)) ? `${title1(n)} · ${n.file.split('/').pop()}` : title1(n);
   for (const n of shownN) {
     const k = nid(n.id);
-    const cls = n.id === focus ? 'focus' : when === 'diff' ? { added: 'new', removed: 'rem', changed: 'chg', same: 'same' }[n.state] : when === 'before' ? 'same' : n.change === 'added' ? 'new' : n.change ? 'chg' : 'same';
+    const cls = n.id === (whole ? S.sysPick : focus) ? 'focus' : when === 'diff' ? { added: 'new', removed: 'rem', changed: 'chg', same: 'same' }[n.state] : when === 'before' ? 'same' : n.change === 'added' ? 'new' : n.change ? 'chg' : 'same';
     const sig = when === 'before' ? n.sigBefore : n.sig, x = io(sig), role = ROLE(n);
     const label = tech ? `${ML(n.name)}<br/><span class='dcode'>${ML(n.file)}:${n.line}</span>${sig ? `<br/><span class='dcode'>${ML(clip(sig.replace(/@\w+\((?:[^()]|\([^()]*\))*\)\s*/g, ''), 12))}</span>` : ''}`
       : `${ML(title(n))}${role ? `<br/><span class='dcode'>${role}</span>` : ''}${say1(n) ? `<br/><span class='dsay'>${ML(say1(n))}</span>` : ''}${x && (x.gets.length || x.gives) ? `<br/><span class='dcode'>${ML([x.gets.length ? 'gets ' + x.gets.join(', ') : '', x.gives ? 'gives ' + x.gives : ''].filter(Boolean).join(' → '))}</span>` : ''}`;
@@ -1469,11 +1488,24 @@ async function drawSystem() {
   // a table or outside call only one service uses sits inside that service; a shared one sits between them
   for (const v of extra.values()) if (v?.def) v.users.size === 1 ? put([...v.users][0], v.def) : lines.push(v.def);
   const shown = new Set(shownN.map(n => n.id));
-  for (const [a, b, st] of g.edges) if (shown.has(a) && shown.has(b) && show(st)) link(`${nid(a)} --> ${nid(b)}`, st);
+  if (whole) {
+    // a part not opened yet: one box in its service colour, how much of it the change touches; click it to open it
+    for (const p of g.parts) {
+      const k = nid('part:' + p.key), h = svcHue(p.service || p.key), ch = p.changed;
+      const what = p.level === 'service' ? (tech ? 'service' : 'service') : p.level === 'file' ? (tech ? 'file' : 'file') : `${p.files} file${p.files === 1 ? '' : 's'}`;
+      const said = `${ch ? `${ch} changed${p.added ? ` (${p.added} new)` : ''}` : 'not changed'} · ${p.fns} function${p.fns === 1 ? '' : 's'} · ${what}`;
+      put(p.level === 'service' ? '' : p.service, `${k}[["<b>${ML(tech ? p.key : human(p.name.replace(/\.[mc]?[jt]sx?$/, '')).toUpperCase())}</b><br/><span class='dsay'>${ML(said)}</span><br/><span class='dcode'>▸ open</span>"]]`);
+      lines.push(`style ${k} fill:${h}${ch ? '1f' : '0d'},stroke:${h}${ch ? 'dd' : '66'},stroke-width:${ch ? 2 : 1}px${ch ? '' : ',stroke-dasharray:5 4'},color:${h}`);
+      clicks[k] = 'part:' + p.key;
+    }
+    // calls between them: how many, when more than one
+    for (const [a, b, st, n] of g.edges) link(n > 1 && (a.startsWith('part:') || b.startsWith('part:')) ? `${nid(a)} -- "${n} calls" --> ${nid(b)}` : `${nid(a)} --> ${nid(b)}`, st);
+  } else for (const [a, b, st] of g.edges) if (shown.has(a) && shown.has(b) && show(st)) link(`${nid(a)} --> ${nid(b)}`, st);
   // the service boxes go first (links only count after them, so linkStyle numbers stay right); a service the change touches is outlined
   // each service a tinted frame in its own colour; its label says how much of it the change touches. Untouched services the change only uses: dashed
   if (grouped) lines.splice(1, 0, ...svcList.flatMap(s => { const n = when === 'before' ? 0 : shownN.filter(x => x.service === s && x.state !== 'same').length, h = svcHue(s);
-    return [`subgraph ${svcId(s)}["${ML((tech ? s : svcName(s)).toUpperCase())}  ·  ${n ? `${n} changed` : 'used'}"]`, 'direction TB', ...inSvc.get(s), 'end',
+    const pn = (g.parts ?? []).filter(p => p.service === s).reduce((t, p) => t + p.changed, 0);
+    return [`subgraph ${svcId(s)}["${ML((tech ? s : svcName(s)).toUpperCase())}  ·  ${n + pn ? `${n + pn} changed` : 'used'}"]`, 'direction TB', ...inSvc.get(s), 'end',
       `style ${svcId(s)} fill:${h}12,stroke:${h}${n ? 'cc' : '66'},stroke-width:${n ? 1.5 : 1}px${n ? '' : ',stroke-dasharray:5 4'},color:${h}`]; }));
 
   links.forEach((st, k) => { if (st === 'removed') lines.push(`linkStyle ${k} stroke:#f85149,stroke-width:2px,stroke-dasharray:6 4`); if (st === 'added') lines.push(`linkStyle ${k} stroke:#3fb950,stroke-width:2.5px`); });
@@ -1493,7 +1525,8 @@ async function drawSystem() {
     const m = /flowchart-(s\d+)-\d+$/.exec(n.id), id = m && clicks[m[1]];
     if (!id) return;
     n.classList.add('dlink'); 
-    n.addEventListener('click', () => { S.sysFocus = id; S.sysFocusWt = S.wt; drawSystem(); showSysCode(g.nodes.find(x => x.id === id)); });
+    if (id.startsWith('part:')) return n.addEventListener('click', () => { open.add(id.slice(5)); sysOpen(open); drawSystem(); });
+    n.addEventListener('click', () => { if (whole) S.sysPick = id; else { S.sysFocus = id; S.sysFocusWt = S.wt; } drawSystem(); showSysCode(g.nodes.find(x => x.id === id)); });
   });
 }
 // a box on the System map: its code on the right, changed or not (a step of the change opens as that step)
@@ -1552,6 +1585,7 @@ document.addEventListener('click', e => {
   const f = e.target.closest('[data-sysfocus]'); if (f) { S.sysFocus = ''; return drawSystem(); }
 });
 S.sysMode = store.get('sysMode', 'plain');
+S.sysView = store.get('sysView', 'whole');
 // open PRs change while you work: re-read them every 5 minutes, keeping the list on screen meanwhile
 setInterval(() => {
   if (document.hidden) return;

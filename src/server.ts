@@ -16,6 +16,7 @@ import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat, 
 import { checksFor, rulesOf, prefs, setPrefs, TOOLS } from './checks.ts';
 import type { CheckRun } from './checks.ts';
 import { buildTasks } from './tasks.ts';
+import { systemView } from './system.ts';
 import { slugOf, listPRs, prInfo, fetchPR, me } from './github.ts';
 import type { Notes } from './tasks.ts';
 
@@ -514,6 +515,13 @@ createServer(async (req, res) => {
         return [n.id, c, now && then ? 'same' : now ? 'added' : 'removed'];
       }));
       return send(res, 200, { focus: focus && has(focus) ? focus : '', seeds, left: focus && has(focus) ? 0 : Math.max(0, allSeeds.length - seeds.length), nodes, edges, services: svc });
+    }
+    if (url.pathname === '/api/system') {
+      // the whole system, high level first: one box per service (else top folder); each part you open shows what is inside it,
+      // a level at a time (folders, then files, then functions). A level with one thing in it opens by itself
+      const open = new Set<string>(JSON.parse(q.get('open') || '[]'));
+      const svc = await servicesOf(r, wt);
+      return send(res, 200, systemView(r.byId, beforeGraph(r, wt), svc, open, { skip: f => isTest(f) || NOISE.test(f), changed: f => r.diff.has(f), serviceOf: f => serviceIn(svc, f) }));
     }
     if (url.pathname === '/api/goto') {
       // Ctrl+P: any function, file or DB table in the whole repo, not only the change. A table lists every function that touches it
