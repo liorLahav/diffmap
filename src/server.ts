@@ -197,8 +197,8 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
     return files.get(p)!.units.filter(u => u.change && sk.unitRows[u.id] && u.kind !== 'imports').map(u => { const r = sk.unitRows[u.id]; return `### ${u.id}\n${rowsText(rows.slice(r[0], r[1] + 1).slice(0, 120))}`; }); })
     .concat([...diff.values()].filter(d => d.status === 'D' && d.rows && analyzable(d.path)).map(d => `### (deleted file) ${d.path}\n${rowsText(d.rows!.slice(0, 120))}`))
     .join('\n\n').slice(0, 120_000);
-  // v3: old-way boxes built from the removed lines only; diagrams drawn before that are drawn again
-  const diagramKey = diagramCode ? sha1('diagram3\n' + diagramCode) : undefined;
+  // v4: the red path is every real old step, in order (v3: old-way boxes built from the removed lines only); diagrams drawn before that are drawn again
+  const diagramKey = diagramCode ? sha1('diagram4\n' + diagramCode) : undefined;
   const flowKey = (f: Flow) => sha1(f.id + f.units.map(id => unitKey.get(id) ?? byId.get(id)!.hash).join());
   const claudeReq = {
     headlineKey: sig.split(':')[0], units: reqUnits,

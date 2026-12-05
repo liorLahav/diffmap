@@ -147,8 +147,10 @@ The old way must be true to the old code:
 - Build every "removed" box and arrow from the removed ("-") lines, with the unchanged (" ") lines around them. Read them first: what called what, in which order, under which condition.
 - Label an old box by what the old code DID ("Reads prices for each product"), never by the bug or its effect ("Reads too much").
 - An old step that the new code still does is "same", not "removed". Do not draw an old step you cannot point to in those lines; leave it out.
+- The red path is the real old steps, one box per step, in the order the old code ran them, joined by "removed" arrows, so the reader can follow the old way from where it left the shared path to where it came back (or ended). Never fold several old steps into one vague box, and never skip an old step that did real work (a read, a write, a call, a check, a loop).
+- Whatever the kind (a feature too), if removed lines did a real step that is gone now, draw it as "removed".
 Rules:
-- 4 to 14 nodes. Leave out small helpers. One node per real step.
+- 4 to 18 nodes: up to 8 for the old way, the rest for the new and shared steps. Leave out small helpers. One node per real step.
 - label: plain words, max 7 words, what happens ("Picks a random squadron"). No code names in labels.
 - code: the function name for this step, or "". unit: the unit id from the list below when one matches, else "".
 - type: "start" (what starts it), "step", "decision" (a check that splits the path; label the arrows "yes"/"no" or the case), "data" (a store, table, list in memory), "screen" (what the user sees), "outside" (another service).
