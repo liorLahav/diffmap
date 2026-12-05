@@ -123,10 +123,6 @@ Cut: embeddings, ML clustering, a graph database. Call graph + names + one Claud
 - Done: on start, open diffmap as an app window (`--app=http://localhost:4317`, no tabs or address bar) in the first Chromium-family browser found: `DIFFMAP_BROWSER` path, else Chromium, Chrome, Edge, Brave (Windows / macOS / Linux paths). Own profile folder next to `config.json` so it opens a separate window even when the browser is already running. Falls back to the default browser; `NO_OPEN=1` still opens nothing. Today: `exec('start …')` in `src/server.ts` listen callback.
 - Size: S.
 
-### 23. System map: nested services (from QA)
-- Done: a service inside another (`services/users/plugins/audit`) draws inside its parent's frame, not as a sibling. Check first whether siblings read better.
-- Size: S.
-
 ### 24. Big files (from QA round 2)
 - Done: a 24k-line file opens in Files in under 3s (today 42s, one open block, no folds). Fold long unchanged runs; render lazily.
 - Size: M.
@@ -140,6 +136,7 @@ Cut: embeddings, ML clustering, a graph database. Call graph + names + one Claud
 - Size: M.
 
 ## Cut
+- Nested services drawn inside their parent's frame on the System map: beside reads flatter (user chose).
 - Monaco full-file diff as a main view (keep as "open raw diff" link only).
 - Frontend (Angular/React) analysis: user is backend-first.
 - VS Code extension, any non-TS language (System map for Python/Go services too: user's monorepo is JS/TS only).
