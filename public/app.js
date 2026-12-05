@@ -550,7 +550,7 @@ async function renderStep(cur, flat) {
     <div class="usum">${sayMark(u)}${esc(say(u))}</div>
     ${from.length || to.length ? `<div class="nbrs">${from.length ? `<span class="muted">Called by</span> ${from.slice(0, 4).map(x => link(x.id)).join(', ')}` : ''}${from.length && to.length ? ' <span class="arr">·</span> ' : ''}${to.length ? `<span class="muted">Calls</span> ${to.slice(0, 5).map(link).join(', ')}` : ''}</div>` : ''}
     <div id="stepcode"><div class="muted">Loading code…</div></div>
-    <div class="muted codehint">${wordsSwitch()}<span>Hover a line to flip it between code and words; W switches all. Ctrl+click a name to go to it.</span></div>
+    <div class="muted codehint">${wordsSwitch()}<span>Hover a line to see it in words; W shows all of it in words. Ctrl+click a name to go to it.</span></div>
     ${risks.length ? `<div class="risks"><b>What can break it</b><ul>${risks.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
     ${cur.si === 0 && p.f?.ai ? `<details class="more pathmore"><summary>What this whole path does</summary><div class="pathsum">${esc(p.f.ai)}</div></details>` : ''}${nav}`;
   const fd = await fileData(u.file).catch(() => null), range = fd?.unitRows[u.id];
@@ -852,8 +852,9 @@ function staticRisks(facts) {
 }
 
 
-// ---------- code in words: every changed line is translated to pseudo-code once, when the branch opens (server, cached by line text).
-// Code mode: hover a line to read it in words. Words mode: every line reads in words; hover a line to see its real code ----------
+// ---------- code in words: every changed line is translated to pseudo-code once, ahead of time (server, cached by line text):
+// when you rest on a branch in the sidebar, and when it opens. Code mode: hover a line and its words pop up above it.
+// Words mode: every line reads in words; hover one and its real code pops up ----------
 const PSEUDO = new Map(); // path:rowIndex -> pseudo-code
 S.words = store.get('words', false);
 document.body.classList.toggle('words', S.words);
@@ -870,13 +871,12 @@ async function loadPseudo(code) {
   } catch (e) { code.dataset.ps = 'error'; code.title = 'Pseudo-code failed: ' + e.message; }
   code.classList.remove('psload');
   wordsIn(code);
+  if (S.hoverLn?.closest('.code') === code) popShow(S.hoverLn);
 }
-// what a line shows: words when (Words mode) xor (the pointer is on it)
-const wantWords = ln => S.words !== (ln === S.hoverLn);
-function wordsIn(code) { code.querySelectorAll('.ln[data-i]').forEach(ln => (wantWords(ln) ? showPseudo(ln) : hidePseudo(ln))); }
+function wordsIn(code) { code.querySelectorAll('.ln[data-i]').forEach(ln => (S.words ? showPseudo(ln) : hidePseudo(ln))); }
 function showPseudo(ln) {
   const code = ln.closest('.code'), t = PSEUDO.get(code.dataset.path + ':' + ln.dataset.i), src = ln.querySelector('.src');
-  if (!t || !src || src.dataset.code != null || (ln === S.hoverLn && document.body.classList.contains('ctrl'))) return;
+  if (!t || !src || src.dataset.code != null) return;
   src.dataset.code = src.innerHTML;
   const indent = /^\s*/.exec(src.textContent)[0];
   src.innerHTML = `${indent}<span class="pseudo">${esc(t)}</span>`;
@@ -885,25 +885,46 @@ function hidePseudo(ln) {
   const src = ln?.querySelector('.src');
   if (src?.dataset.code != null) { src.innerHTML = src.dataset.code; delete src.dataset.code; }
 }
+// the pop-up over the hovered line: its words (Code mode) or its real code (Words mode). The line itself never changes under the pointer
+function popEl() { let p = $('#pspop'); if (!p) { document.body.insertAdjacentHTML('beforeend', '<div id="pspop" role="tooltip"></div>'); p = $('#pspop'); } return p; }
+function popHide() { $('#pspop')?.classList.remove('on'); }
+function popShow(ln) {
+  const src = ln.querySelector('.src'), t = PSEUDO.get(ln.closest('.code').dataset.path + ':' + ln.dataset.i);
+  const html = S.words ? src?.dataset.code : t && esc(t);
+  if (!html || document.body.classList.contains('ctrl')) return popHide();
+  const p = popEl(), r = src.getBoundingClientRect(), indent = src.querySelector('.pseudo')?.getBoundingClientRect().left ?? r.left + (/^\s*/.exec(src.textContent)[0].length * 7.7);
+  p.className = S.words ? 'on is-code' : 'on';
+  p.innerHTML = html;
+  const w = p.offsetWidth, h = p.offsetHeight;
+  p.style.left = Math.max(8, Math.min(indent - 10, innerWidth - w - 8)) + 'px';
+  p.style.top = (r.top - h - 6 < 8 ? r.bottom + 6 : r.top - h - 6) + 'px';
+}
+addEventListener('scroll', popHide, true);
 function setWords(on) {
-  S.words = on; store.set('words', on); document.body.classList.toggle('words', on);
+  S.words = on; store.set('words', on); document.body.classList.toggle('words', on); popHide();
   document.querySelectorAll('[data-words]').forEach(b => b.classList.toggle('on', (b.dataset.words === '1') === on));
   document.querySelectorAll('.code[data-ps="done"]').forEach(wordsIn);
 }
 const wordsSwitch = () => `<span class="seg wordsw"><button class="ghost${S.words ? '' : ' on'}" data-words="0" title="Show the code (W)">Code</button><button class="ghost${S.words ? ' on' : ''}" data-words="1" title="Show every line in plain words (W)">Words</button></span>`;
 document.addEventListener('click', e => { const b = e.target.closest('[data-words]'); if (b) setWords(b.dataset.words === '1'); });
 addEventListener('keydown', e => { if ((e.key === 'w' || e.key === 'W') && !e.ctrlKey && !e.metaKey && !e.altKey && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) && !document.activeElement?.isContentEditable) setWords(!S.words); });
-// code gets its words as soon as it is drawn, not on the first hover (changed code is cached already, so this is quick)
+// code gets its words as soon as it is drawn (changed code is cached already, so this is quick)
 new MutationObserver(() => { if (S.review?.claude?.enabled === false) return; document.querySelectorAll('.code[data-path]:not([data-path=""]):not([data-ps])').forEach(loadPseudo); })
   .observe(document.body, { childList: true, subtree: true });
+// rest on a branch in the sidebar: the server starts reading it and translating its changed code, so it is ready when you open it
+const warmedWt = new Set();
+document.addEventListener('mouseover', e => {
+  const wt = e.target.closest?.('.wt[data-wt]')?.dataset.wt;
+  clearTimeout(S.warmT);
+  if (wt && !warmedWt.has(wt) && wt !== S.wt) S.warmT = setTimeout(() => { warmedWt.add(wt); api('/api/review', { wt }, { quiet: true }).catch(() => warmedWt.delete(wt)); }, 300);
+});
 document.addEventListener('mouseover', e => {
   const ln = e.target.closest?.('.code .ln[data-i]');
   if (ln === S.hoverLn) return;
-  const prev = S.hoverLn; S.hoverLn = ln;
-  if (prev) (wantWords(prev) ? showPseudo : hidePseudo)(prev);
+  S.hoverLn = ln; popHide();
   if (!ln || !getSelection().isCollapsed) return;
   const code = ln.closest('.code');
-  if (code.dataset.ps === 'done') (wantWords(ln) ? showPseudo : hidePseudo)(ln);
+  if (code.dataset.ps === 'done') popShow(ln);
   else if (!code.dataset.ps && S.review?.claude?.enabled) loadPseudo(code);
 });
 
@@ -1014,7 +1035,8 @@ document.addEventListener('selectionchange', () => {
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#chat.on')) closeChat(); });
 
 // ---------- Ctrl/Cmd+click a name: go to where it is defined (its step when the Flow has one) ----------
-const setCtrl = on => { document.body.classList.toggle('ctrl', on); if (on) hidePseudo(S.hoverLn); };
+// Ctrl+click reads the real name under the pointer: put the hovered line's code back while Ctrl is down
+const setCtrl = on => { document.body.classList.toggle('ctrl', on); if (on) { hidePseudo(S.hoverLn); popHide(); } else if (S.words && S.hoverLn) showPseudo(S.hoverLn); };
 addEventListener('keydown', e => (e.key === 'Control' || e.key === 'Meta') && setCtrl(true));
 addEventListener('keyup', e => (e.key === 'Control' || e.key === 'Meta') && setCtrl(false));
 addEventListener('blur', () => setCtrl(false));

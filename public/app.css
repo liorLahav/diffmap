@@ -578,3 +578,9 @@ a.svc:focus-visible { outline: 2px solid var(--sv); outline-offset: 2px; }
 .codehint { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .wordsw { display: inline-flex; gap: 8px; }
 .fhead .wordsw { margin-right: 12px; }
+/* the hovered line's words (or code, in Words mode) in a pop-up above it */
+#pspop { position: fixed; z-index: 60; max-width: min(560px, 70vw); padding: 6px 10px; border-radius: 6px; pointer-events: none; opacity: 0; transform: translateY(3px);
+  background: #2f2c22; border: 1px solid #e9d9a655; box-shadow: 0 6px 20px #0008; color: #f1e3b3; font: 14px/1.4 var(--font-text, system-ui); transition: opacity 120ms, transform 120ms; }
+#pspop.on { opacity: 1; transform: none; }
+#pspop.is-code { font: 13px/1.4 var(--mono); color: var(--text); white-space: pre; background: var(--panel); border-color: var(--line); }
+@media (prefers-reduced-motion: reduce) { #pspop { transition: none; } }
