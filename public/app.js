@@ -107,6 +107,8 @@ setInterval(async () => {
   if (!S.wt || document.hidden || !S.review) return;
   try {
     const s = await api('/api/sig', P());
+    if (S.ui && s.ui !== S.ui) return location.reload(); // diffmap itself was updated
+    S.ui = s.ui;
     if (s.sig !== S.sig || s.claude.version !== S.cv) {
       const live = $('#live'); if (live) { live.classList.add('flash'); setTimeout(() => live.classList.remove('flash'), 600); }
       await loadReview(true);

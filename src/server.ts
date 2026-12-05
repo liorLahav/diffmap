@@ -360,7 +360,9 @@ createServer(async (req, res) => {
     }
     if (url.pathname === '/api/sig') {
       const base = await resolveBase(wt, baseSpec);
-      return send(res, 200, { sig: await liveSig(wt, base), claude: { ...jobOf(key), version: jobOf(key).version * 1000 + checksState.version + diagramDone.version * 1_000_000 } });
+      // ui: when app.js/css change, open tabs reload themselves instead of running the old page
+      const ui = ['app.js', 'app.css', 'index.html'].map(f => statSync(join(ROOT, 'public', f)).mtimeMs).join();
+      return send(res, 200, { ui, sig: await liveSig(wt, base), claude: { ...jobOf(key), version: jobOf(key).version * 1000 + checksState.version + diagramDone.version * 1_000_000 } });
     }
     if (url.pathname === '/api/triage') {
       // one line per agent in the sidebar, cheap (no review build): what it touched, tests, notes, its last commit; problems once a review has run
