@@ -766,22 +766,50 @@ const FIXES = []; // ponytail: findings by index for the buttons; grows per rend
 const fixState = new Map(); // finding key -> 'running' | answer
 const fkey = f => `${f.tool}|${f.rule}|${f.path}|${f.text ?? f.line}`;
 const rkey = f => `${f.tool}|${f.rule}`;
-const ignored = () => new Set(store.get('ign:' + S.wt, []));
+// Ignore: never show it on this branch (saved). Hide: put it away for now; it is back when this tab closes, or with "show them"
+const ignoredOnly = () => new Set(store.get('ign:' + S.wt, []));
+const hiddenNow = () => { try { return new Set(JSON.parse(sessionStorage.getItem('hide:' + S.wt) || '[]')); } catch { return new Set(); } };
+const ignored = () => new Set([...ignoredOnly(), ...hiddenNow()]);
 const isIgnored = (f, ign = ignored()) => ign.has(fkey(f)) || ign.has(rkey(f));
-function ignore(k) { const s = ignored(); s.add(k); store.set('ign:' + S.wt, [...s]); route(true); }
+function ignore(k) { const s = ignoredOnly(); s.add(k); store.set('ign:' + S.wt, [...s]); route(true); }
+function hide(k) { const s = hiddenNow(); s.add(k); try { sessionStorage.setItem('hide:' + S.wt, JSON.stringify([...s])); } catch { /* private window: hidden until reload */ } route(true); }
+function unhide() { try { sessionStorage.removeItem('hide:' + S.wt); } catch { /* nothing kept */ } route(true); }
+// Fix: Claude works out the change and shows it; nothing is written until you press Apply
 function fixBtn(f) {
-  const ign = `<button class="ghost fixbtn" data-ignore="${FIXES.push(f) - 1}" title="Hide this one. Use it for old code you do not want to change now.">Ignore</button>`;
-  if (!S.review?.checks?.canFix) return ign;
+  const i = FIXES.push(f) - 1;
+  const put = `<button class="ghost fixbtn" data-hide="${i}" title="Put it away for now. It comes back when you close this tab, or with &quot;show them&quot; in To do.">Hide</button><button class="ghost fixbtn" data-ignore="${i}" title="Never show it on this branch: old code you will not change.">Ignore</button>`;
+  if (!S.review?.checks?.canFix) return put;
   const st = fixState.get(fkey(f));
-  if (st === 'running') return '<span class="fixst">Claude is fixing…</span>';
-  if (st) return `<span class="fixst${/^(Too big|Failed)/.test(st) ? ' no' : ''}" title="${esc(st)}">${/^(Too big|Failed)/.test(st) ? '' : '✓ '}${esc(st.slice(0, 140))}</span>${ign}`;
-  return `<button class="ghost fixbtn" data-fix="${FIXES.push(f) - 1}"${BIG.has(f.rule) ? ' title="Big change: Claude stops if it needs more than about 30 lines"' : ''}>${BIG.has(f.rule) ? 'Try to fix' : 'Fix'}</button>${ign}`;
+  if (st === 'running') return '<span class="fixst">Claude is working out a fix…</span>';
+  if (st === 'applying') return '<span class="fixst">Applying…</span>';
+  if (st?.edits) return fixPlanHtml(st, i);
+  if (st) return `<span class="fixst${st.ok ? '' : ' no'}" title="${esc(st.say)}">${st.ok ? '✓ ' : ''}${esc(st.say.slice(0, 160))}</span>${st.ok ? '' : `<button class="ghost fixbtn" data-fix="${i}">Try again</button>`}${put}`;
+  return `<button class="ghost fixbtn" data-fix="${i}" title="Claude works out the fix and shows it to you first">${BIG.has(f.rule) ? 'Try to fix' : 'Fix'}</button>${put}`;
+}
+// the proposed fix: what it changes in words, then the lines before (red) and after (green), with the lines both share in grey
+function fixPlanHtml(plan, i) {
+  const one = e => {
+    let a = 0, z = 0; const o = e.old, n = e.new;
+    while (a < o.length && a < n.length && o[a] === n[a]) a++;
+    while (z < o.length - a && z < n.length - a && o[o.length - 1 - z] === n[n.length - 1 - z]) z++;
+    const ctx = (ls, from) => ls.map((l, k) => `<div class="fxs"><span class="no">${from + k}</span>  ${esc(l)}</div>`).join('');
+    return `<div class="fxd"><div class="fxloc">${esc(e.path)}:${e.line + a}</div>${ctx(o.slice(Math.max(0, a - 2), a), e.line + Math.max(0, a - 2))}${o.slice(a, o.length - z).map((l, k) => `<div class="fxdel"><span class="no">${e.line + a + k}</span>- ${esc(l)}</div>`).join('')}${n.slice(a, n.length - z).map(l => `<div class="fxadd"><span class="no"></span>+ ${esc(l)}</div>`).join('')}${ctx(o.slice(o.length - z, o.length - z + 2), e.line + o.length - z)}</div>`;
+  };
+  return `<div class="fixplan"><div class="fixsay"><b>Proposed fix:</b> ${esc(plan.say)}</div>${plan.edits.map(one).join('')}
+    <div class="fixbtns"><button class="fixbtn" data-fixapply="${i}">Apply</button><button class="ghost fixbtn" data-fixcancel="${i}">Cancel</button></div></div>`;
 }
 async function fixIt(i, btn) {
   const f = FIXES[i], k = fkey(f);
-  fixState.set(k, 'running'); btn.outerHTML = '<span class="fixst">Claude is fixing…</span>';
-  const r = await api('/api/fix?' + new URLSearchParams(P()), {}, { method: 'POST', body: JSON.stringify(f) }).catch(e => ({ ok: false, answer: e.message }));
-  fixState.set(k, (r.ok ? '' : 'Failed: ') + r.answer);
+  fixState.set(k, 'running'); btn.outerHTML = '<span class="fixst">Claude is working out a fix…</span>';
+  const r = await api('/api/fix?' + new URLSearchParams(P()), {}, { method: 'POST', body: JSON.stringify(f) }).catch(e => ({ ok: false, say: e.message }));
+  fixState.set(k, r.ok ? r : { ok: false, say: /^(too big|no quick|cannot)/i.test(r.say ?? '') ? r.say : 'No quick fix: ' + (r.say || 'Claude gave no answer.') });
+  route(true);
+}
+async function applyFix(i) {
+  const k = fkey(FIXES[i]), plan = fixState.get(k);
+  fixState.set(k, 'applying'); route(true);
+  const r = await api('/api/fix/apply?' + new URLSearchParams(P()), {}, { method: 'POST', body: JSON.stringify({ id: plan.id }) }).catch(e => ({ ok: false, say: e.message }));
+  fixState.set(k, r.ok ? { ok: true, say: 'Fixed: ' + plan.say } : { ok: false, say: r.say });
   S.files.clear(); await loadReview(); route(true); // the file changed: reload it and the checks
 }
 // one finding, shown in its code: filled in after render by fillSnips (colouring is async)
@@ -814,6 +842,7 @@ const linkFiles = (s, r) => esc(s).replace(/[\w./-]+\.\w+/g, m => {
 });
 function renderTodo() {
   const r = S.review, { c, raw, all } = todoItems(r), nIgn = raw.length - all.length, n = r.notes;
+  const hid = hiddenNow(), ignOnly = ignoredOnly(), nHid = raw.filter(f => hid.has(fkey(f)) && !isIgnored(f, ignOnly)).length;
   // tests the change deletes: easy to miss in a long diff, and the first thing a reviewer must know
   const gone = goneTests(r), codeAdded = Object.values(r.units).some(u => u.change), testsTouched = r.files.some(f => f.layer === 'tests' && f.status !== 'D');
   const testsPart = gone.length ? `<section><h2>Tests removed <span class="cnt">${gone.length}</span></h2><div class="warn">This change deletes tests. Make sure that was on purpose.</div>
@@ -851,7 +880,7 @@ function renderTodo() {
   const fx = c.fixing ?? {}, last = fx.running ? `<div class="fixst">Claude is fixing ${fx.running} problem${fx.running > 1 ? 's' : ''}…</div>` : fx.last ? `<div class="fixst">Last fix: ${esc(fx.last)}</div>` : '';
   $('#view').innerHTML = `<div class="todo">
     <h1>To do${todoCount(r) ? ` <span class="cnt">${todoCount(r)}</span>` : ''}</h1>
-    <p class="muted">Problems in the lines this change added. Old code is not checked. Fix each one, or Ignore it if you won't touch it now.${c.canFix ? '' : ' Fix only works on a local folder, not on a PR or a commit range.'}</p>
+    <p class="muted">Problems in the lines this change added. Old code is not checked. Fix shows you Claude's change before anything is written. Hide puts one away for now; Ignore hides it on this branch for good.${c.canFix ? '' : ' Fix only works on a local folder, not on a PR or a commit range.'}</p>
     ${last}${testsPart}
     <section><h2>Claude checks${rules.filter(f => !minor(f)).length ? ` <span class="cnt">${rules.filter(f => !minor(f)).length}</span>` : ''}</h2>
       <p class="muted">What linters miss: who may do an action, ids taken from the request, quiet fallbacks to the first user, checks that disagree with their message, missing state checks, weakened tests${c.rulesFile ? `, and the rules in ${esc(c.rulesFile)} (the project's rules win)` : ''}${S.reviewPrompt ? ', and how you review (◉)' : ''}.</p>${promptBox()}${rulesPart}</section>
@@ -860,7 +889,7 @@ function renderTodo() {
       <details class="more"><summary>Which tools ran</summary><ul class="ran">${ran}</ul>${c.uses?.length ? `<div class="muted">The project's own settings win over diffmap's: ${c.uses.map(u => `<code>${esc(u)}</code>`).join(', ')}.</div>` : ''}</details></section>
     ${n?.questions?.length ? `<section><h2>Questions to answer ${srcTag(notesSrc())}</h2><ul class="qs">${n.questions.map(q => `<li>${linkFiles(q, r)}</li>`).join('')}</ul></section>` : ''}
     ${n?.decisions?.length ? `<section><h2>Choices the agent made for you ${srcTag(notesSrc())}</h2><div class="decs">${n.decisions.map(d => `<div class="dec"><b>${esc(d.chose)}</b>${d.instead ? ` <span class="muted">instead of</span> ${esc(d.instead)}` : ''}${d.why ? `<div class="muted">${linkFiles(d.why, r)}</div>` : ''}${d.file ? `<a data-file="${esc(d.file)}">${esc(d.file)}</a>` : ''}</div>`).join('')}</div></section>` : ''}
-    ${nIgn ? `<details class="more ignd"><summary>${nIgn} ignored on this branch</summary><ul>${[...ignored()].map(k => { const [tool, rule, path, at] = k.split('|'); return `<li><span class="muted">${esc(TOOLS[tool] ?? tool)}</span> ${esc(rule.replace(/^(risk|you): /, ''))} ${path ? `<span class="muted">· ${esc(path)}${/^d+$/.test(at) ? ':' + at : ''}</span>` : '<span class="muted">· everywhere</span>'} <a data-unignore="${esc(k)}">show again</a></li>`; }).join('')}</ul><a data-unignore>Show all again</a></details>` : ''}</div>`;
+    ${nHid ? `<div class="muted hidd">${nHid} hidden for now · <a data-unhide>show them</a></div>` : ''}${nIgn - nHid ? `<details class="more ignd"><summary>${nIgn - nHid} ignored on this branch</summary><ul>${[...ignoredOnly()].map(k => { const [tool, rule, path, at] = k.split('|'); return `<li><span class="muted">${esc(TOOLS[tool] ?? tool)}</span> ${esc(rule.replace(/^(risk|you): /, ''))} ${path ? `<span class="muted">· ${esc(path)}${/^d+$/.test(at) ? ':' + at : ''}</span>` : '<span class="muted">· everywhere</span>'} <a data-unignore="${esc(k)}">show again</a></li>`; }).join('')}</ul><a data-unignore>Show all again</a></details>` : ''}</div>`;
 }
 async function runRulesCheck() {
   await api('/api/rules-check?' + new URLSearchParams(P()), {}, { method: 'POST' }).catch(e => alert(e.message));
@@ -1216,7 +1245,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#peek')
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-step],[data-left],[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-saveprompt],[data-prmine],[data-side],[data-notes],[data-pr],[data-ask-repo],[data-ask],[data-chatnew],[data-chatclose],[data-wt],[data-file],[data-open],[data-mode],[data-fscope],[data-svcfiles],[data-rmroot],[data-delwt],#sumBtn');
+  const t = e.target.closest('[data-step],[data-left],[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-hide],[data-unhide],[data-fixapply],[data-fixcancel],[data-ignorerule],[data-unignore],[data-rulescheck],[data-saveprompt],[data-prmine],[data-side],[data-notes],[data-pr],[data-ask-repo],[data-ask],[data-chatnew],[data-chatclose],[data-wt],[data-file],[data-open],[data-mode],[data-fscope],[data-svcfiles],[data-rmroot],[data-delwt],#sumBtn');
   if (!t) return;
   if (t.dataset.delwt) return deleteWt(t.dataset.delwt);
   if (t.dataset.step) return selectStep(t.dataset.step);
@@ -1226,8 +1255,12 @@ document.addEventListener('click', async e => {
   if (t.classList.contains('no')) return pickLine(t.closest('.ln'), e.shiftKey);
   if (t.dataset.fix) return fixIt(+t.dataset.fix, t);
   if (t.dataset.ignore) return ignore(fkey(FIXES[+t.dataset.ignore]));
+  if (t.dataset.hide) return hide(fkey(FIXES[+t.dataset.hide]));
+  if (t.hasAttribute('data-unhide')) return unhide();
+  if (t.dataset.fixapply) return applyFix(+t.dataset.fixapply);
+  if (t.dataset.fixcancel) { fixState.delete(fkey(FIXES[+t.dataset.fixcancel])); return route(true); }
   if (t.dataset.ignorerule) return ignore(rkey(FIXES[+t.dataset.ignorerule]));
-  if (t.hasAttribute('data-unignore')) { const k = t.dataset.unignore; store.set('ign:' + S.wt, k ? [...ignored()].filter(x => x !== k) : []); return route(true); }
+  if (t.hasAttribute('data-unignore')) { const k = t.dataset.unignore; store.set('ign:' + S.wt, k ? [...ignoredOnly()].filter(x => x !== k) : []); return route(true); }
   if (t.hasAttribute('data-rulescheck')) return runRulesCheck();
   if (t.hasAttribute('data-saveprompt')) return savePrompt();
   if (t.dataset.notes) return notesAction(t.dataset.notes, t);

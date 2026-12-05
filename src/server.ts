@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import type { ServerResponse } from 'node:http';
 import { readFileSync, writeFileSync, statSync, openSync, readSync, closeSync, existsSync, cpSync, mkdirSync, readdirSync } from 'node:fs';
-import { join, normalize, extname, resolve } from 'node:path';
+import { join, normalize, extname, resolve, relative, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { exec } from 'node:child_process';
@@ -374,6 +374,8 @@ function navFiles(r: Review, wt: string): Pick<NavAsk, 'roots' | 'over'> {
   return { roots, over };
 }
 
+// fixes Claude worked out and you have not applied yet, by id: the edits, and a hash of each file as it was
+const fixPlans = new Map<string, { wt: string; edits: { path: string; old: string; new: string }[]; was: Map<string, string> }>();
 // ---- http ----
 const send = (res: ServerResponse, code: number, body: unknown, type = 'application/json') => {
   res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store' });
@@ -607,7 +609,38 @@ Question: ${message}`;
       if (!r.local) return send(res, 400, { error: 'Fixes need a local worktree diff (not a PR or a commit range)' });
       const f = JSON.parse(await readBody(req));
       if (typeof f.path !== 'string' || !r.diff.has(f.path)) return send(res, 400, { error: 'file not in this change' });
-      return send(res, 200, await fixFinding(wt, { path: f.path, line: Number(f.line) || 0, tool: String(f.tool), rule: String(f.rule), message: String(f.message) }));
+      const plan = await fixFinding(wt, { path: f.path, line: Number(f.line) || 0, tool: String(f.tool), rule: String(f.rule), message: String(f.message) });
+      if (!plan.ok) return send(res, 200, { ok: false, say: plan.say });
+      // check every edit against the files as they are now: inside this folder, and its old text there exactly once
+      const shown: { path: string; line: number; old: string[]; new: string[] }[] = [];
+      const texts = new Map<string, string>();
+      for (const e of plan.edits!) {
+        const abs = resolve(wt, e.path);
+        const rel = relative(wt, abs).replace(/\\/g, '/');
+        if (!rel || rel === '..' || rel.startsWith('../') || isAbsolute(rel) || rel.split('/').includes('.git')) return send(res, 200, { ok: false, say: `Claude's fix touches ${e.path}, outside this folder. Not offered.` });
+        let text = texts.get(rel);
+        if (text == null) { try { text = readFileSync(abs, 'utf8'); } catch { return send(res, 200, { ok: false, say: `Claude's fix is for ${rel}, which is not there.` }); } }
+        const at = text.indexOf(e.old);
+        if (at < 0 || text.indexOf(e.old, at + 1) >= 0) return send(res, 200, { ok: false, say: `Claude's fix did not match ${rel} exactly. Press Fix again.` });
+        texts.set(rel, text.slice(0, at) + e.new + text.slice(at + e.old.length));
+        shown.push({ path: rel, line: text.slice(0, at).split('\n').length, old: e.old.split('\n'), new: e.new.split('\n') });
+      }
+      // the files before the fix, so Apply only writes onto what you saw
+      const id = sha1(JSON.stringify(plan.edits) + Date.now());
+      fixPlans.set(id, { wt, edits: plan.edits!, was: new Map([...texts.keys()].map(p => [p, sha1(readFileSync(join(wt, p), 'utf8'))])) });
+      if (fixPlans.size > 50) fixPlans.delete(fixPlans.keys().next().value!);
+      return send(res, 200, { ok: true, id, say: plan.say, edits: shown });
+    }
+    if (url.pathname === '/api/fix/apply' && req.method === 'POST') {
+      const { id } = JSON.parse(await readBody(req)), plan = fixPlans.get(id);
+      if (!plan || plan.wt !== wt) return send(res, 200, { ok: false, say: 'This fix is gone (diffmap restarted). Press Fix again.' });
+      for (const [p, h] of plan.was) if (sha1(readFileSync(join(wt, p), 'utf8')) !== h) return send(res, 200, { ok: false, say: `${p} changed since Claude worked out this fix. Press Fix again.` });
+      for (const e of plan.edits) {
+        const abs = resolve(wt, e.path), text = readFileSync(abs, 'utf8'), at = text.indexOf(e.old);
+        writeFileSync(abs, text.slice(0, at) + e.new + text.slice(at + e.old.length));
+      }
+      fixPlans.delete(id);
+      return send(res, 200, { ok: true });
     }
     if (url.pathname === '/api/rules-check' && req.method === 'POST') {
       if (!rk(r)) return send(res, 400, { error: 'No code changed' });

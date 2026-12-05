@@ -654,3 +654,14 @@ body:not(.words) .code .ln .src:hover { cursor: pointer; }
 .sysgrps a { cursor: pointer; color: var(--accent); }
 .sysgrp { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--text) !important; }
 .sysgrp:hover { border-color: var(--accent); }
+/* Fix: Claude's proposed change, shown before anything is written */
+.fixplan { flex-basis: 100%; margin: 6px 0 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); }
+.fixsay { font-size: 13px; margin-bottom: 6px; }
+.fxd { font: 12.5px/1.55 var(--mono); margin: 4px 0; overflow-x: auto; }
+.fxd > div { white-space: pre; } .fxd .no { display: inline-block; min-width: 34px; text-align: right; margin-right: 8px; color: var(--muted); }
+.fxloc { color: var(--muted); font-size: 12px; margin-bottom: 2px; }
+.fxdel { background: #f851491f; color: #ffa198; } .fxadd { background: #3fb95021; color: #7ee2a8; } .fxs { color: var(--muted); }
+.fixbtns { display: flex; gap: 8px; margin-top: 8px; }
+.hidd { margin: 10px 0 0; font-size: 12.5px; } .hidd a { cursor: pointer; color: var(--accent); }
+.en.lintmsg > div { flex-wrap: wrap; }
+.en.lintmsg .fixplan, .en.lintmsg .fixplan div { display: block; } .en.lintmsg .fixplan .fixbtns { display: flex; }

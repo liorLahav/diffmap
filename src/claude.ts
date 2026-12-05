@@ -347,27 +347,35 @@ ${code}`, { cwd: wt, args: [...LEAN, ...(session ? ['--resume', session, '--fork
     .catch(e => notesJobs.set(wt, { state: 'error', error: String(e.message ?? e) }));
 }
 
-/** Fix one static-check finding with Claude Code in the worktree. One fix at a time per worktree, so edits never clash. */
+/** Work out a fix for one finding, without changing anything: Claude reads the repo and answers with the exact text to replace.
+ * The reader sees it and applies it (server: /api/fix/apply). One at a time per worktree. */
+export interface FixPlan { ok: boolean; say: string; edits?: { path: string; old: string; new: string }[] }
 const fixes = new Map<string, { chain: Promise<unknown>; running: number; last?: string }>();
 export const fixJob = (wt: string) => { const f = fixes.get(wt); return { running: f?.running ?? 0, last: f?.last }; };
-export function fixFinding(wt: string, f: { path: string; line: number; tool: string; rule: string; message: string }): Promise<{ ok: boolean; answer: string }> {
+export function fixFinding(wt: string, f: { path: string; line: number; tool: string; rule: string; message: string }): Promise<FixPlan> {
   const slot = fixes.get(wt) ?? { chain: Promise.resolve(), running: 0 };
   fixes.set(wt, slot);
   slot.running++;
-  const job = slot.chain.then(() => askFull(`Fix one problem in this repository. ${STE}
+  const job = slot.chain.then(() => askFull(`Work out the fix for one problem in this repository. Read the code you need, but do NOT edit any file: the developer reads your fix first and applies it. ${STE}
 Problem found by ${f.tool} (${f.rule}) at ${f.path}:${f.line}:
 ${f.message}
 
 Rules:
 - Change only what is needed to fix this problem. Do not change behaviour, names or formatting elsewhere.
-- If the right fix is to delete a leftover file or code, do it only when nothing uses it.
-- If you cannot fix it safely, change nothing and say why.
-- If the fix needs more than about 30 changed lines, or changes how other code calls this code, change nothing. Start your reply with "Too big for a quick fix:" and say what the full fix needs.
-Reply with one sentence: what you changed.`, {
+- If the right fix is to delete leftover code, do it only when nothing uses it.
+- If the fix needs more than about 30 changed lines, or changes how other code calls this code, give no edits: say what the full fix needs.
+- If you cannot fix it safely, give no edits and say why.
+Return ONLY JSON, no prose:
+{"say": "one sentence: what the fix changes, or why there is no quick fix", "edits": [{"path": "path from the repo root", "old": "the exact current text to replace, copied character for character, with enough lines around it to occur only once in the file", "new": "the text to put in its place"}]}`, {
     cwd: wt,
-    args: ['--no-session-persistence', '--strict-mcp-config', '--disable-slash-commands', '--tools', 'Read,Grep,Glob,Edit', '--allowedTools', 'Read', 'Grep', 'Glob', 'Edit', 'MultiEdit', '--disallowedTools', 'Bash', 'Write', 'NotebookEdit', '--permission-mode', 'acceptEdits'],
-  })).then(r => ({ ok: true, answer: r.result }), e => ({ ok: false, answer: String((e as Error).message ?? e) }))
+    args: ['--no-session-persistence', '--strict-mcp-config', '--disable-slash-commands', '--tools', 'Read,Grep,Glob', '--allowedTools', 'Read', 'Grep', 'Glob', '--disallowedTools', 'Edit', 'MultiEdit', 'Write', 'Bash', 'NotebookEdit'],
+  })).then(r => {
+    let j: { say?: unknown; edits?: unknown };
+    try { j = JSON.parse(/\{[\s\S]*\}/.exec(r.result)?.[0] ?? ''); } catch { return { ok: false, say: r.result.trim().slice(0, 300) || 'Claude gave no fix.' }; }
+    const edits = (Array.isArray(j.edits) ? j.edits : []).filter((e): e is { path: string; old: string; new: string } => !!e && typeof e.path === 'string' && typeof e.old === 'string' && !!e.old && typeof e.new === 'string');
+    return { ok: edits.length > 0, say: String(j.say ?? ''), edits };
+  }, e => ({ ok: false, say: String((e as Error).message ?? e) }))
     .finally(() => { slot.running--; });
-  slot.chain = job.then(r => { slot.last = `${f.path}:${f.line} ${f.rule}: ${r.answer}`; });
+  slot.chain = job.then(r => { slot.last = `${f.path}:${f.line} ${f.rule}: ${r.say}`; });
   return job;
 }
