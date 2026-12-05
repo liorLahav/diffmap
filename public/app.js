@@ -226,6 +226,7 @@ function renderTop() {
       ${c?.enabled ? `<button class="ghost" id="sumBtn" ${c.state === 'running' ? 'disabled' : ''}>Summarize with Claude now</button>
       <label><input type="checkbox" id="auto" ${S.auto ? 'checked' : ''}> Summarize by itself when the code stops changing</label>` : '<div class="muted">Claude is off (set DIFFMAP_CLAUDE=1).</div>'}
       <label><input type="checkbox" id="short" ${S.short ? 'checked' : ''}> Shorten code (hide types and long values)</label>
+      <button class="ghost" data-checkscfg title="Turn check tools on or off, and rules you never want to see">Static check rules…</button>
     </div></details>`;
   const hash = location.hash || '#/', n = r ? todoCount(r) : 0;
   $('#tabs').innerHTML = [['#/', 'Flow', !/^#\/(files|todo)/.test(hash)], ['#/todo', `To do${n ? ` <span class="cnt">${n}</span>` : ''}`, hash.startsWith('#/todo')], ['#/files/', 'Files', hash.startsWith('#/files')]]
@@ -338,7 +339,7 @@ function diagramOf(r) {
   const us = d.nodes.map(unitFor).filter(Boolean), newOnly = us.length && us.every(id => U(id).change === 'added');
   if (!newOnly && !allNew(r)) return d;
   const nodes = d.nodes.filter(n => n.state !== 'removed'), ids = new Set(nodes.map(n => n.id));
-  return { ...d, kind: d.kind === 'fix' ? 'feature' : d.kind, before: '', nodes: nodes.map(n => ({ ...n, state: 'new' })),
+  return { ...d, kind: d.kind === 'fix' ? 'feature' : d.kind, before: '', stepsBefore: [], nodes: nodes.map(n => ({ ...n, state: 'new' })),
     edges: d.edges.filter(e => e.state !== 'removed' && ids.has(e.from) && ids.has(e.to)).map(e => ({ ...e, state: 'new' })) };
 }
 // colour by change only when old and new mix (a fix, an edit). All new: green everywhere is noise, so colour by what the box is
@@ -414,6 +415,9 @@ function diagramHtml(r) {
     : st === 'error' ? `Claude could not draw it: ${r.diagramState.error}` : c?.enabled ? 'Drawn from the code. Claude draws it in plain words when it summarizes (Settings).' : 'Drawn from the code.';
   return `<section class="dgm">
     ${d?.summary ? `<p class="dsum">${esc(d.summary)}</p>` : ''}${d?.before ? `<p class="dbefore"><b>Before:</b> ${esc(d.before)}</p>` : ''}
+    ${d?.stepsBefore?.length || d?.stepsAfter?.length ? `<details class="dsteps" open><summary>Step by step${d.stepsBefore?.length ? ': the old way and the new way' : ''}</summary><div class="dstepcols">
+      ${d.stepsBefore?.length ? `<div class="dold"><b>Before (old way)</b><ol>${d.stepsBefore.map(s => `<li${/\(wrong\b/i.test(s) ? ' class="wrong"' : ''}>${esc(s)}</li>`).join('')}</ol></div>` : ''}
+      ${d.stepsAfter?.length ? `<div class="dnew"><b>${d.stepsBefore?.length ? 'Now (new way)' : 'What happens now'}</b><ol>${d.stepsAfter.map(s => `<li${/\((new|changed)\)/i.test(s) ? ' class="moved"' : ''}>${esc(s)}</li>`).join('')}</ol></div>` : ''}</div></details>` : ''}
     ${changeColours(d) ? `<div class="dleg">${[...d.nodes, ...d.edges].some(n => n.state === 'removed') ? '<span class="lg rem">old way (gone now)</span>' : ''}<span class="lg new">new</span><span class="lg chg">changed</span><span class="lg same">unchanged</span></div>` : ''}
     <div id="dgm" class="diagram"></div>
     <div class="muted dnote">Click a box to read its code on the right.${note ? ' ' + esc(note) : ''}</div></section>`;
@@ -579,7 +583,7 @@ async function renderStep(cur, flat) {
     <div class="stephead"><h2>${esc(u.name)}</h2><span class="st st-${u.change ?? 'unchanged'}">${u.change ?? 'unchanged'}</span>${svcOf(u.file) ? svcChip(svcOf(u.file)) : ''}<a class="loc" data-file="${esc(u.file)}" data-line="${u.at ?? u.start}">${esc(u.file)}:${u.at ?? u.start}</a></div>
     <div class="usum">${sayMark(u)}${esc(say(u))}</div>
     ${from.length || to.length ? `<div class="nbrs">${from.length ? `<span class="muted">Called by</span> ${from.slice(0, 4).map(x => link(x.id)).join(', ')}` : ''}${from.length && to.length ? ' <span class="arr">·</span> ' : ''}${to.length ? `<span class="muted">Calls</span> ${to.slice(0, 5).map(link).join(', ')}` : ''}</div>` : ''}
-    <div id="stepcode"><div class="muted">Loading code…</div></div>
+    ${fileBar(u.file, u.at ?? u.start)}<div id="stepcode"><div class="muted">Loading code…</div></div>
     <div class="muted codehint">${wordsSwitch()}<span>Hover a line to see it in words; W shows all of it in words. Ctrl+click a name to go to it.</span></div>
     ${risks.length ? `<div class="risks"><b>What can break it</b><ul>${risks.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
     ${cur.si === 0 && p.f?.ai ? `<details class="more pathmore"><summary>What this whole path does</summary><div class="pathsum">${esc(p.f.ai)}</div></details>` : ''}${nav}`;
@@ -1453,7 +1457,37 @@ async function showSysCode(n) {
   if (fd.error) { v.innerHTML = head + `<div class="empty">${esc(fd.error)}</div>`; return; }
   const b = fd.blocks?.find(b => b.unit === n.id);
   const rows = b ? fd.rows.slice(b.from, b.to + 1) : fd.rows.filter(r => r.t !== '-' && r.n >= n.line && r.n < n.line + 40);
-  v.innerHTML = head + await codeHtml(rows, fd.lang, fd.effects, fd.shorts, fd.path);
+  v.innerHTML = head + fileBar(n.file, n.line) + await codeHtml(rows, fd.lang, fd.effects, fd.shorts, fd.path);
+}
+// ---------- Settings → Static check rules: tools on/off and rules never reported, for every repo (saved in config.json) ----------
+const TOOL_SAYS = { eslint: 'ESLint (the project\'s own, local worktrees)', biome: 'Biome lint', semgrep: 'Semgrep security rules', jscpd: 'jscpd copy-paste', tsc: 'tsc type errors (local worktrees)', knip: 'Knip unused files and exports (local worktrees)' };
+async function openChecksCfg() {
+  const c = await api('/api/checks-config').catch(e => alert(e.message));
+  if (!c) return;
+  $('#top details.settings')?.removeAttribute('open');
+  let d = $('#checkscfg'); if (!d) { d = document.createElement('dialog'); d.id = 'checkscfg'; document.body.append(d); }
+  d.innerHTML = `<form method="dialog"><h3>Static check rules</h3><p class="muted">For every repo. Saving checks the open change again.</p>
+    <fieldset><legend>Tools that run</legend>${c.tools.map(t => `<label><input type="checkbox" name="tool" value="${t}" ${c.off.includes(t) ? '' : 'checked'}> ${esc(TOOL_SAYS[t] ?? t)}</label>`).join('')}</fieldset>
+    <label class="skipl">Rules you never want to see, one a line<textarea name="skip" rows="7" placeholder="noExplicitAny&#10;lint/complexity/noForEach&#10;jscpd">${esc(c.skip.join('\n'))}</textarea></label>
+    <p class="muted">The rule name is the grey tag on a finding in To do. "noExplicitAny" also matches "lint/suspicious/noExplicitAny". To hide a rule on one branch only, use Ignore all in To do.</p>
+    <div class="dlgbtns"><button value="cancel" class="ghost">Cancel</button><button value="save" data-savechecks>Save and check again</button></div></form>`;
+  d.showModal();
+}
+async function saveChecksCfg() {
+  const f = $('#checkscfg form');
+  const off = [...f.querySelectorAll('input[name=tool]')].filter(i => !i.checked).map(i => i.value);
+  const skip = f.skip.value.split('\n').map(s => s.trim()).filter(Boolean);
+  try { await api('/api/checks-config', {}, { method: 'POST', body: JSON.stringify({ off, skip }) }); } catch (e) { return alert('Could not save: ' + e.message); }
+  $('#checkscfg').close(); S.files.clear(); await loadReview(); route(true);
+}
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-checkscfg]')) return openChecksCfg();
+  if (e.target.closest('[data-savechecks]')) { e.preventDefault(); return saveChecksCfg(); }
+});
+// the file the code below comes from, on top of it: folder, then the file name in bold. Click: the whole file
+function fileBar(file, line) {
+  const i = file.lastIndexOf('/');
+  return `<a class="filebar" data-file="${esc(file)}" data-line="${line}" title="Open the whole file"><span class="fdir"><bdi dir="ltr">${esc(file.slice(0, i + 1))}</bdi></span><b>${esc(file.slice(i + 1))}</b><span class="muted">:${line}</span></a>`;
 }
 document.addEventListener('click', e => {
   const sw = e.target.closest('[data-syswhen]'); if (sw) { S.sysWhen = sw.dataset.syswhen; return drawSystem(); }

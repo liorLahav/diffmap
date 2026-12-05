@@ -11,7 +11,7 @@ import type { Worktree, DiffFile } from './git.ts';
 import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, layerOf, isCode, isTest } from './analyze.ts';
 import type { FileInfo, Flow, Row, Block, Unit } from './analyze.ts';
 import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat, checkRules, rulesJob, RISKS, CHECK_V, fixFinding, fixJob, writeNotes, notesJob, drawDiagram, diagramJob, usage } from './claude.ts';
-import { checksFor, rulesOf } from './checks.ts';
+import { checksFor, rulesOf, prefs, setPrefs, TOOLS } from './checks.ts';
 import type { CheckRun } from './checks.ts';
 import { buildTasks } from './tasks.ts';
 import { slugOf, listPRs, prInfo, fetchPR, me } from './github.ts';
@@ -48,7 +48,8 @@ const PORT = Number(process.env.PORT ?? 4317);
 const CONFIG = join(ROOT, 'config.json');
 const sha1 = (s: string) => createHash('sha1').update(s).digest('hex');
 
-const config: { roots: string[]; reviewPrompt?: string } = existsSync(CONFIG) ? JSON.parse(readFileSync(CONFIG, 'utf8')) : { roots: [homedir()] };
+const config: { roots: string[]; reviewPrompt?: string; checks?: { off: string[]; skip: string[] } } = existsSync(CONFIG) ? JSON.parse(readFileSync(CONFIG, 'utf8')) : { roots: [homedir()] };
+setPrefs(config.checks ?? {}); // static check tools turned off, rules never reported (Settings → Static check rules)
 // the Claude check's cache key: the change + rules (rulesKey) + your review prompt
 const rk = (r: { rulesKey?: string }) => r.rulesKey && (config.reviewPrompt ? sha1(r.rulesKey + '0' + config.reviewPrompt) : r.rulesKey);
 
@@ -194,7 +195,8 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
     return files.get(p)!.units.filter(u => u.change && sk.unitRows[u.id] && u.kind !== 'imports').map(u => { const r = sk.unitRows[u.id]; return `### ${u.id}\n${rowsText(rows.slice(r[0], r[1] + 1).slice(0, 120))}`; }); })
     .concat([...diff.values()].filter(d => d.status === 'D' && d.rows && analyzable(d.path)).map(d => `### (deleted file) ${d.path}\n${rowsText(d.rows!.slice(0, 120))}`))
     .join('\n\n').slice(0, 120_000);
-  const diagramKey = diagramCode ? sha1('diagram\n' + diagramCode) : undefined;
+  // v2: the diagram also tells the old way and the new way in numbered steps; diagrams drawn before that are drawn again
+  const diagramKey = diagramCode ? sha1('diagram2\n' + diagramCode) : undefined;
   const flowKey = (f: Flow) => sha1(f.id + f.units.map(id => unitKey.get(id) ?? byId.get(id)!.hash).join());
   const claudeReq = {
     headlineKey: sig.split(':')[0], units: reqUnits,
@@ -381,6 +383,17 @@ createServer(async (req, res) => {
     if (!url.pathname.startsWith('/api/')) return serveStatic(res, join(ROOT, 'public'), url.pathname.slice(1));
 
     if (url.pathname === '/api/usage') return send(res, 200, usage);
+    if (url.pathname === '/api/checks-config') {
+      // Settings → Static check rules: which tools run and which rules never show, for every repo. Saving checks every change again
+      if (req.method === 'POST') {
+        const b = JSON.parse(await readBody(req));
+        setPrefs({ off: Array.isArray(b.off) ? b.off : [], skip: Array.isArray(b.skip) ? b.skip : [] });
+        config.checks = { off: [...prefs.off], skip: prefs.skip };
+        writeFileSync(CONFIG, JSON.stringify(config, null, 2));
+        reviews.clear(); // their check runs used the old settings
+      }
+      return send(res, 200, { tools: TOOLS, off: [...prefs.off], skip: prefs.skip });
+    }
     if (url.pathname === '/api/worktrees') return send(res, 200, { roots: config.roots, worktrees: await getWorktrees(q.has('force')) });
     if (url.pathname === '/api/roots' && req.method === 'POST') {
       const roots = (JSON.parse(await readBody(req)).roots as string[]).map(r => resolve(r)).filter(r => existsSync(r));
