@@ -50,3 +50,17 @@ test('opening down to a file shows its functions, with their calls to the boxes 
   assert.ok(e.includes('part:apps/orders/src/api>apps/orders/src/db/save.ts#save'));
   assert.ok(e.includes('part:apps/orders/src/api>apps/orders/src/db/save.ts#load'));
 });
+
+test('a big system never draws more arrows than Mermaid can: the changed ones are kept, the rest counted', () => {
+  // 20 services x 10 folders x 3 files, every file calling one in each other service: thousands of arrows once two levels are open
+  const svcs = Array.from({ length: 20 }, (_, i) => `apps/s${i}`);
+  const us: Unit[] = [];
+  for (const s of svcs) for (let f = 0; f < 10; f++) for (let k = 0; k < 3; k++)
+    us.push(U(`${s}/src/f${f}/m${k}.ts#run`, svcs.filter(t => t !== s).map(t => `${t}/src/f${(f + k) % 10}/m${k}.ts#run`)));
+  us.push(U('apps/s0/src/f0/m0.ts#neu', ['apps/s19/src/f9/m2.ts#run'], 'added'));
+  const G = new Map(us.map(u => [u.id, u])), Bf = new Map(us.filter(u => u.change !== 'added').map(u => [u.id, u]));
+  const v = systemView(G, Bf, svcs, new Set([...svcs, ...svcs.map(s => s + '/src')]), { skip: () => false, changed: f => f.startsWith('apps/s0/'), serviceOf: f => svcs.find(s => f.startsWith(s + '/')) ?? '' });
+  assert.ok(v.edges.length <= 400, `${v.edges.length} arrows`);
+  assert.ok(v.cut > 0);
+  assert.ok(v.edges.some(e => e[2] === 'added'), 'the arrow the change added is kept');
+});

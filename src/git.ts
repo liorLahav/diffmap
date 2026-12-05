@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { readdirSync, readFileSync, statSync, lstatSync, realpathSync } from 'node:fs';
 import { join, resolve, basename, sep } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -10,19 +11,33 @@ export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const EXCLUDE = ['**/package-lock.json', '**/yarn.lock', '**/pnpm-lock.yaml', '**/dist/**', '**/build/**', '**/coverage/**', '**/*.min.js', '**/*.map', '**/*.snap', '**/generated/**', '**/__generated__/**', '.diffmap/**']
   .map(g => `:(exclude,glob)${g}`);
 
-// at most 8 git processes at once, the rest wait their turn: a scan of ~90 worktrees used to start ~180 at the same moment
-let gitSlots = 8;
-const gitQueue: (() => void)[] = [];
+// at most 8 git processes at once, the rest wait their turn: a scan of ~90 worktrees used to start ~180 at the same moment.
+// Two lines: what you are looking at goes first; background work (rescans, the sidebar lines) waits, and never takes more than 5
+// of the 8, so a click is not stuck behind a rescan of every worktree (40 ms became 1.5-2.8 s)
+const SLOTS = 8, LOW_SLOTS = 5;
+let running = 0, lowRunning = 0;
+const hiQ: (() => void)[] = [], loQ: (() => void)[] = [];
+const pump = () => {
+  while (running < SLOTS) {
+    if (hiQ.length) { running++; hiQ.shift()!(); }
+    else if (loQ.length && lowRunning < LOW_SLOTS) { running++; lowRunning++; loQ.shift()!(); }
+    else break;
+  }
+};
+const lane = new AsyncLocalStorage<boolean>();
+/** run fn's git calls in the background line */
+export const inBackground = <T>(fn: () => Promise<T>) => lane.run(true, fn);
 // every git call has a time limit: one stuck call (git-crypt, a filter or hook waiting for input, a hung network drive) held its slot
 // for good, and 8 of them froze all of diffmap. Never asks for a password in the terminal either: there is none to answer it
 const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
 export async function git(cwd: string, args: string[], timeout = args[0] === 'fetch' ? 300_000 : 60_000): Promise<string> {
-  if (gitSlots > 0) gitSlots--; else await new Promise<void>(r => gitQueue.push(r));
+  const low = lane.getStore() === true;
+  await new Promise<void>(r => { (low ? loQ : hiQ).push(r); pump(); });
   try {
     return await new Promise((res, rej) =>
       execFile('git', ['-c', 'core.quotepath=off', ...args], { cwd, maxBuffer: 1 << 30, windowsHide: true, timeout, killSignal: 'SIGKILL', env: GIT_ENV },
         (e, out) => (e ? rej(e.killed ? new Error(`git ${args[0]} took more than ${timeout / 1000} s and was stopped`) : e) : res(out))));
-  } finally { const next = gitQueue.shift(); if (next) next(); else gitSlots++; }
+  } finally { running--; if (low) lowRunning--; pump(); }
 }
 /** a plain file inside the folder: never a link, a pipe or a device. A branch can add a link to /dev/zero (it hung diffmap)
  *  or to ~/.ssh/id_rsa (it showed it, and sent it to Claude), and a link to a folder leads outside the same way */
@@ -52,7 +67,14 @@ export async function scanWorktrees(roots: string[]): Promise<Worktree[]> {
   const visit = (dir: string, depth: number) => {
     let ents: import('node:fs').Dirent[];
     try { ents = readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    if (ents.some(e => e.name === '.git')) { repos.add(resolve(dir)); return; }
+    const dotGit = ents.find(e => e.name === '.git');
+    if (dotGit) {
+      // a worktree (".git" is a file: "gitdir: <repo>/.git/worktrees/<name>"): list its repo once, not once per worktree
+      if (dotGit.isFile()) {
+        try { const m = /^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/][^\\/]+\s*$/m.exec(readFileSync(join(dir, '.git'), 'utf8')); repos.add(m ? resolve(dir, m[1]) : resolve(dir)); } catch { repos.add(resolve(dir)); }
+      } else repos.add(resolve(dir));
+      return;
+    }
     if (depth === 0) return;
     for (const e of ents) if (e.isDirectory() && !e.name.startsWith('.') && !SKIP_DIRS.has(e.name)) visit(join(dir, e.name), depth - 1);
   };
@@ -123,9 +145,21 @@ async function untracked(wt: string): Promise<string[]> {
 
 /** cheap fingerprint of the diff, used for live polling */
 export async function signature(wt: string, base: Base): Promise<string> {
-  const [d, u] = await Promise.all([tryGit(wt, ['diff', '--no-color', ...range(base)]), base.to ? [] : untracked(wt)]);
-  const marks = u.map(p => { try { const s = statSync(join(wt, p)); return `${p}:${s.mtimeMs}:${s.size}`; } catch { return p; } });
-  return sha1(base.from + (base.to ?? '') + d + marks.join('|'));
+  // --raw: one line per file with its blob ids, not the diff text (a big file made each 3-second check read and hash megabytes).
+  // A file changed on disk has no blob id yet (all zeros): its time and size stand in, like the untracked files'
+  const [d, u] = await Promise.all([tryGit(wt, ['diff', '--raw', '-z', '--no-abbrev', ...range(base)]), base.to ? [] : untracked(wt)]);
+  const parts = d.split('\0');
+  const onDisk: string[] = [];
+  for (let i = 0; i < parts.length - 1; i++) {
+    const head = parts[i];
+    if (!head.startsWith(':')) continue;
+    const dst = head.split(' ')[3], st = head.split(' ')[4] ?? '';
+    const p = /^[RC]/.test(st) ? parts[i + 2] : parts[i + 1];
+    i += /^[RC]/.test(st) ? 2 : 1;
+    if (/^0+$/.test(dst ?? '') && p) onDisk.push(p);
+  }
+  const mark = (p: string) => { try { const s = statSync(join(wt, p)); return `${p}:${s.mtimeMs}:${s.size}`; } catch { return p; } };
+  return sha1(base.from + (base.to ?? '') + d + onDisk.map(mark).join('|') + '#' + u.map(mark).join('|'));
 }
 
 export async function collectDiff(wt: string, base: Base): Promise<Map<string, DiffFile>> {

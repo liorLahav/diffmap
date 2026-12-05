@@ -3,6 +3,7 @@
 import type { Unit } from './analyze.ts';
 
 type Graph = Map<string, Unit>;
+export const MAX_EDGES = 400;
 export function systemView(A: Graph, B: Graph, svc: string[], open: Set<string>, o: { skip: (file: string) => boolean; changed: (file: string) => boolean; serviceOf: (file: string) => string }) {
   const fn = (u?: Unit) => !!u && (u.kind === 'function' || u.kind === 'method') && !o.skip(u.file) && !/.constructor$/.test(u.name);
   const units = [...[...A.values()].filter(fn), ...[...B.values()].filter(u => fn(u) && !A.has(u.id) && o.changed(u.file))];
@@ -65,8 +66,12 @@ export function systemView(A: Graph, B: Graph, svc: string[], open: Set<string>,
       e[side]++;
     }
   }
-  const edges = [...ekey.values()].map(e => [e.from, e.to, e.now && e.then ? 'same' : e.now ? 'added' : 'removed', Math.max(e.now, e.then)]);
+  // Mermaid draws at most ~500 arrows (past that it shows an error, not the map): keep the ones the change made or removed,
+  // then the busiest; the rest are counted, not drawn
+  const all = [...ekey.values()].map(e => [e.from, e.to, e.now && e.then ? 'same' : e.now ? 'added' : 'removed', Math.max(e.now, e.then)] as [string, string, string, number]);
+  all.sort((a, b) => Number(a[2] === 'same') - Number(b[2] === 'same') || b[3] - a[3]);
+  const edges = all.slice(0, MAX_EDGES), cut = all.length - edges.length;
   // what is open, as a trail you can fold back: only the parts that are a step of their own
   const opened = [...open].filter(p => kids.has(p) && !lone(p)).sort();
-  return { parts: [...parts.values()].map(p => ({ ...p, files: p.files.size })), nodes, edges, opened, services: svc, total: units.length };
+  return { parts: [...parts.values()].map(p => ({ ...p, files: p.files.size })), nodes, edges, cut, opened, services: svc, total: units.length };
 }

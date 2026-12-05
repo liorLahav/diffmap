@@ -12,7 +12,7 @@ test('checks report only problems the change made (added lines), incl. copy-past
   const a = `let a = 1;\nconsole.log(a);\nif (a == 1) { console.log(a); }\nexport function f(items) {\n  let total = 0;\n${block}\n  return total;\n}\n`;
   const b = `export function g(items) {\n  let total = 0;\n${block}\n  return total;\n}\n`;
   const c = `export function h(x: number[]) {\n  let n = 0;\n${Array.from({ length: 6 }, (_, i) => `  for (const a of x) { if (a > ${i}) { if (a % 2) { n++; } else if (a % 3) { n--; } } }`).join('\n')}\n  return n;\n}\n`;
-  const run = checksFor('t1', wt, [
+  const run = checksFor('t1', 's', wt, [
     { path: 'src/c.ts', text: c, added: new Set([5]) },
     { path: 'src/a.ts', text: a, added: new Set([3]) },
     { path: 'src/b.ts', text: b, added: new Set(Array.from({ length: 12 }, (_, i) => i + 1)) },
@@ -31,7 +31,7 @@ test("the project's own tools win: with an ESLint config, Biome only checks comp
   process.env.DIFFMAP_SEMGREP = 'off';
   const wt = mkdtempSync(join(tmpdir(), 'dm-wt-'));
   writeFileSync(join(wt, 'eslint.config.mjs'), 'export default [];\n');
-  const run = checksFor('t2', wt, [{ path: 'src/a.ts', text: 'let a = 1;\nif (a == 1) { console.log(a); }\n', added: new Set([1, 2]) }], false);
+  const run = checksFor('t2', 's', wt, [{ path: 'src/a.ts', text: 'let a = 1;\nif (a == 1) { console.log(a); }\n', added: new Set([1, 2]) }], false);
   while (run.state === 'running') await new Promise(r => setTimeout(r, 50));
   assert.deepEqual(run.findings.filter(f => f.tool === 'biome'), [], 'Biome lint rules are off');
   assert.ok(run.uses.includes('eslint.config.mjs'));

@@ -8,7 +8,7 @@ import { exec } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import type { NavAsk } from './nav.worker.ts';
-import { scanWorktrees, resolveBase, signature, collectDiff, listSource, blobs, NOISE, git, tryGit, plainFile } from './git.ts';
+import { scanWorktrees, resolveBase, signature, collectDiff, listSource, blobs, NOISE, git, tryGit, plainFile, inBackground } from './git.ts';
 import type { Worktree, DiffFile } from './git.ts';
 import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, layerOf, isCode, isTest } from './analyze.ts';
 import type { FileInfo, Flow, Row, Block, Unit } from './analyze.ts';
@@ -60,7 +60,7 @@ const rk = (r: { rulesKey?: string }) => r.rulesKey && (config.reviewPrompt ? sh
 let worktrees: Worktree[] = [];
 let scannedAt = 0;
 let scanning: Promise<Worktree[]> | undefined;
-const rescan = () => scanning ??= scanWorktrees(config.roots).then(l => { worktrees = l; scannedAt = Date.now(); return l; }).finally(() => { scanning = undefined; });
+const rescan = () => scanning ??= inBackground(() => scanWorktrees(config.roots)).then(l => { worktrees = l; scannedAt = Date.now(); return l; }).finally(() => { scanning = undefined; });
 async function getWorktrees(force = false) {
   if (force || !scannedAt) return rescan();
   if (Date.now() - scannedAt > 30_000) rescan().catch(() => {}); // stale: refresh in the background, answer from the last list
@@ -151,7 +151,15 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
   const key = wt + '|' + baseSpec;
   const prev = reviews.get(key);
   if (prev?.sig === sig) return prev;
-
+  // the same diff asked for twice at once (the page and the 3-second check): build it once
+  const going = building.get(key);
+  if (going?.sig === sig) return going.p;
+  const p = makeReview(wt, baseSpec, base, sig, key).finally(() => { if (building.get(key)?.p === p) building.delete(key); });
+  building.set(key, { sig, p });
+  return p;
+}
+const building = new Map<string, { sig: string; p: Promise<Review> }>();
+async function makeReview(wt: string, baseSpec: string, base: Awaited<ReturnType<typeof resolveBase>>, sig: string, key: string): Promise<Review> {
   const diff = await collectDiff(wt, base);
   const files = new Map<string, FileInfo>();
   const analyzable = (p: string) => (isCode(p) || /\.(prisma|sql)$/i.test(p)) && !NOISE.test(p);
@@ -227,7 +235,7 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
   // a PR is not the working tree: session notes describe local work, so skip them
   // static checks run in the background (biome, semgrep, jscpd, tsc, knip); the repo's written rules are checked by Claude on demand
   const local = !base.to; // the diff ends at the working tree, so fixes can be written there
-  const run = checksFor(key + '|' + sig, wt, [...diff.values()].filter(d => d.rows && d.status !== 'D').map(d => ({
+  const run = checksFor(key, sig, wt, [...diff.values()].filter(d => d.rows && d.status !== 'D').map(d => ({
     path: d.path, status: d.status, text: newText(d.rows!), added: new Set(d.rows!.filter(x => x.t === '+').map(x => x.n!)),
   })), local);
   const rules = rulesOf(wt);
@@ -463,7 +471,7 @@ createServer(async (req, res) => {
       const ui = ['app.js', 'app.css', 'index.html'].map(f => statSync(join(ROOT, 'public', f)).mtimeMs).join();
       return send(res, 200, { ui, sig: await liveSig(wt, base), claude: { ...jobOf(key), version: verOf(key, reviews.get(key)) } });
     }
-    if (url.pathname === '/api/triage') {
+    if (url.pathname === '/api/triage') return inBackground(async () => {
       // one line per agent in the sidebar, cheap (no review build): what it touched, tests, notes, its last commit; problems once a review has run
       const base = await resolveBase(wt, '');
       const out = await tryGit(wt, ['diff', '--name-only', base.from]) + '\n' + await tryGit(wt, ['ls-files', '--others', '--exclude-standard']);
@@ -478,7 +486,7 @@ createServer(async (req, res) => {
         lint: prev?.run.state === 'done' ? prev.run.findings.length + [...prev.diff.values()].filter(d => d.status === 'D' && isTest(d.path)).length : undefined,
         risks: rules?.filter(h => h.rule.startsWith('you: ') || (!h.old && h.severity !== 'low')).length,
       });
-    }
+    });
     const r = await buildReview(wt, baseSpec);
     if (url.pathname === '/api/review') { warmPseudo(r, wt); return send(res, 200, { ...withClaude(key, r), services: await servicesOf(r, wt) }); }
     if (url.pathname === '/api/file') {

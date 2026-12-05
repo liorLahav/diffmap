@@ -3,6 +3,8 @@
 // Local worktrees only (they load the repo's own code/config): tsc (the repo's TypeScript), Knip (unused files/exports/deps).
 // The repo's written rules (CLAUDE.md / AGENTS.md) are checked by Claude on demand (claude.ts).
 import { spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { killTree } from './claude.ts';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, rmSync, readdirSync } from 'node:fs';
 import { join, dirname, delimiter, relative } from 'node:path';
@@ -29,8 +31,11 @@ const LINTABLE = /\.(c|m)?(j|t)sx?$|\.json$|\.css$/i;
 const norm = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '');
 
 function run(cmd: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv): Promise<{ code: number; out: string; err: string }> {
+  const c = ctx.getStore();
+  if (c?.stopped) return Promise.resolve({ code: -1, out: '', err: 'stopped: the diff changed' });
   return new Promise(res => {
     const p = spawn(cmd, args, { cwd, env: env ?? process.env, windowsHide: true });
+    c?.procs.add(p); p.on('close', () => c?.procs.delete(p));
     let out = '', err = '';
     p.stdout.on('data', d => (out += d));
     p.stderr.on('data', d => (err += d));
@@ -54,16 +59,27 @@ export function setPrefs(p: { off?: string[]; skip?: string[] }) {
 }
 
 // ---- one run per (worktree, diff signature); results arrive in the background ----
+// While an agent edits, the diff changes every few seconds: a new run stops the one before it (its processes too), and waits
+// 5 s when the last one started less than 5 s ago, so a burst of edits is checked once, at the end (tsc runs used to pile up)
 const runs = new Map<string, CheckRun>();
+const latest = new Map<string, { sig: string; at: number; stop: () => void }>();
+const ctx = new AsyncLocalStorage<{ stopped: boolean; procs: Set<ChildProcess> }>();
 export const checks = { version: 0 };
-export function checksFor(key: string, wt: string, files: ChangedFile[], local: boolean): CheckRun {
+export function checksFor(owner: string, sig: string, wt: string, files: ChangedFile[], local: boolean): CheckRun {
+  const key = owner + '|' + sig;
   const hit = runs.get(key);
   if (hit) return hit;
   if (runs.size > 30) runs.delete(runs.keys().next().value!);
   const r: CheckRun = { state: 'running', findings: [], tools: {}, uses: [] };
   runs.set(key, r);
-  runAll(wt, files, local, r).catch(e => { r.tools.biome ??= 'failed: ' + (e as Error).message; })
-    .finally(() => { r.state = 'done'; checks.version++; });
+  const was = latest.get(owner);
+  if (was && was.sig !== sig) { was.stop(); for (const [k, v] of runs) if (k.startsWith(owner + '|') && k !== key && v.state === 'running') runs.delete(k); }
+  const c = { stopped: false, procs: new Set<ChildProcess>() };
+  const start = () => ctx.run(c, () => runAll(wt, files, local, r)).catch(e => { r.tools.biome ??= 'failed: ' + (e as Error).message; })
+    .finally(() => { if (!c.stopped) { r.state = 'done'; checks.version++; } });
+  const wait = was && Date.now() - was.at < 5_000 ? 5_000 : 0;
+  const timer = wait ? setTimeout(start, wait) : (start(), undefined);
+  latest.set(owner, { sig, at: Date.now(), stop: () => { c.stopped = true; clearTimeout(timer); for (const p of c.procs) killTree(p); } });
   return r;
 }
 
