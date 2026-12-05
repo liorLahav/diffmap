@@ -257,16 +257,21 @@ function withCode<T extends { path: string; line: number }>(r: Review, f: T) {
   return { ...f, text: rows[i]?.s.trim() ?? '', code: i < 0 ? [] : rows.slice(Math.max(0, i - 3), i + 3).map(({ t, o, n, s }) => ({ t, o, n, s })) };
 }
 
-function fileView(r: Review, wt: string, path: string) {
+// every file in the repo, for Files > All files (git's own list: tracked + new, minus ignored)
+const trees = new WeakMap<Review, Promise<string[]>>();
+const treeOf = (r: Review, wt: string) => trees.get(r) ?? (trees.set(r, listSource(wt)), trees.get(r)!);
+function fileView(r: Review, wt: string, path: string, known = false) {
   const d = r.diff.get(path);
   let rows = d?.rows;
   let sk = r.skims.get(path);
   if (!rows && !d) {
     // unchanged file reached by a flow: show it as plain context
     const info = r.files.get(path);
-    if (!info) return undefined;
-    rows = readFileSync(join(wt, path), 'utf8').replace(/\r/g, '').split('\n').map((s, i) => ({ t: ' ' as const, o: i + 1, n: i + 1, s }));
-    sk = skim(info, rows);
+    if (!info && !known) return undefined;
+    const text = readFileSync(join(wt, path), 'utf8');
+    if (text.length > 1_000_000 || text.includes('\0')) return null; // ponytail: binary sniff = NUL byte
+    rows = text.replace(/\r/g, '').split('\n').map((s, i) => ({ t: ' ' as const, o: i + 1, n: i + 1, s }));
+    if (info) sk = skim(info, rows);
   }
   rows ??= [];
   sk ??= skim(undefined, rows);
@@ -364,9 +369,11 @@ createServer(async (req, res) => {
     const r = await buildReview(wt, baseSpec);
     if (url.pathname === '/api/review') return send(res, 200, withClaude(key, r));
     if (url.pathname === '/api/file') {
-      const v = fileView(r, wt, q.get('path') ?? '');
-      return v ? send(res, 200, v) : send(res, 404, { error: 'This file is not in this change or the repo.' });
+      const p = q.get('path') ?? '';
+      const v = fileView(r, wt, p, !r.files.has(p) && !r.diff.has(p) && (await treeOf(r, wt)).includes(p));
+      return v ? send(res, 200, v) : send(res, 404, { error: v === null ? 'Binary or very large file.' : 'This file is not in this change or the repo.' });
     }
+    if (url.pathname === '/api/tree') return send(res, 200, { files: await treeOf(r, wt) });
     if (url.pathname === '/api/graph') {
       // the System map: the whole repo's call graph around the change (or around one function you clicked): who calls it, up to N levels, and what it calls, down to N.
       // Built twice, now and before the change (the base version of each changed file), so the map can show before, after, and the difference between them

@@ -621,7 +621,14 @@ async function renderFiles(path) {
   const q = S.filter.toLowerCase();
   const groups = byLayer(files.map(f => f.path), p => p).map(([l, ps]) => [LAYER[l][0], ps]);
   if (!path) path = groups.flatMap(g => g[1]).find(p => !p.startsWith('.diffmap/')) ?? files[0]?.path;
-  const list = groups.map(([title, ps]) => {
+  // All files: the whole repo, to read code the change never touched
+  const all = S.fileScope === 'all';
+  if (all && S.treeFor !== r.sig) { const t = await api('/api/tree', P(), { quiet: true }).catch(() => ({ files: [] })); if (mine !== S.fileSeq) return; S.tree = t.files; S.treeFor = r.sig; }
+  const scope = `<div class="fscope"><button class="ghost${all ? '' : ' on'}" data-fscope="changed">Changed (${files.length})</button><button class="ghost${all ? ' on' : ''}" data-fscope="all">All files</button></div>`;
+  const treeHits = all ? S.tree.filter(p => p.toLowerCase().includes(q)) : [];
+  const list = all ? treeHits.slice(0, 500).map(p => { const f = files.find(x => x.path === p), cut = p.lastIndexOf('/') + 1;
+    return `<div class="fi ${p === path ? 'on' : ''}" data-file="${esc(p)}" title="${esc(p)}">${f ? `<span class="s-${f.status}">${f.status}</span>` : '<span></span>'}<span class="nm"><span class="muted">${esc(p.slice(0, cut))}</span>${esc(p.slice(cut))}</span></div>`; }).join('')
+    + (treeHits.length > 500 ? `<div class="muted">+${treeHits.length - 500} more: type to narrow</div>` : '') : groups.map(([title, ps]) => {
     const fs = ps.map(p => files.find(f => f.path === p)).filter(f => f?.path.toLowerCase().includes(q));
     return fs.length ? `<div class="g">${esc(title)} (${fs.length})</div>` + fs.map(f => `<div class="fi ${f.path === path ? 'on' : ''}" data-file="${esc(f.path)}" title="${esc(f.path)}">
       <span class="s-${f.status}">${f.status}</span><span class="nm">${esc(f.path)}</span><span class="muted">+${f.add} −${f.del}</span></div>`).join('') : '';
@@ -630,11 +637,11 @@ async function renderFiles(path) {
   const meta = files.find(f => f.path === path);
   const inFlow = path && flatSteps().find(x => U(x.id)?.file === path);
   $('#view').innerHTML = `<div class="files">
-    <div class="flist"><input id="ffilter" placeholder="Filter files" value="${esc(S.filter)}">${list || `<div class="empty">${files.length ? 'No file matches.' : 'No changed files.'}</div>`}</div>
+    <div class="flist">${scope}<input id="ffilter" placeholder="Filter files" value="${esc(S.filter)}">${list || `<div class="empty">${files.length || all ? 'No file matches.' : 'No changed files.'}</div>`}</div>
     <div class="fpane">${path ? `
       <div class="fhead"><span class="path">${esc(path)}</span>${meta ? `<span class="s-${meta.status}">${meta.status}</span><span class="muted">+${meta.add} −${meta.del}</span>` : '<span class="st st-unchanged">unchanged</span>'}
         <span class="spacer"></span>
-        <button class="ghost ${S.fileMode === 'skim' ? 'on' : ''}" data-mode="skim">Skim</button><button class="ghost ${S.fileMode === 'diff' ? 'on' : ''}" data-mode="diff">Full diff</button></div>
+        ${meta ? `<button class="ghost ${S.fileMode === 'skim' ? 'on' : ''}" data-mode="skim">Skim</button><button class="ghost ${S.fileMode === 'diff' ? 'on' : ''}" data-mode="diff">Full diff</button>` : ''}</div>
       ${inFlow ? `<div class="infl"><a data-step="${inFlow.pi}.${inFlow.si}">See this file in the Flow →</a></div>` : ''}
       <div id="fbody"></div>` : ''}</div></div>`;
   if (!path) return;
@@ -642,7 +649,7 @@ async function renderFiles(path) {
   const body = $('#fbody');
   if (mine !== S.fileSeq || !body) return;
   if (fd.error || !fd.loaded) { body.innerHTML = `<div class="empty">${esc(fd.error ?? (meta?.binary ? 'Binary file.' : meta ? 'Not shown here (generated, lock or very large file). Full diff shows it.' : 'Not found in this repo.'))}</div>`; return; }
-  if (S.fileMode === 'diff') return showMonaco(body, fd);
+  if (S.fileMode === 'diff' && meta) return showMonaco(body, fd);
   // a jump to a line (Ctrl+click, Ctrl+P) opens the block that holds it, even in an unchanged file
   const line = +new URLSearchParams(location.hash.split('?')[1] ?? '').get('line'), at = line ? fd.rows.findIndex(x => x.t !== '-' && x.n === line) : -1;
   const parts = await Promise.all(fd.blocks.map(async (b, i) => {
@@ -1004,7 +1011,7 @@ document.addEventListener('click', async e => {
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-step],[data-left],[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-saveprompt],[data-prmine],[data-side],[data-notes],[data-pr],[data-ask-repo],[data-ask],[data-chatnew],[data-chatclose],[data-wt],[data-file],[data-open],[data-mode],[data-rmroot],#sumBtn');
+  const t = e.target.closest('[data-step],[data-left],[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-ignorerule],[data-unignore],[data-rulescheck],[data-saveprompt],[data-prmine],[data-side],[data-notes],[data-pr],[data-ask-repo],[data-ask],[data-chatnew],[data-chatclose],[data-wt],[data-file],[data-open],[data-mode],[data-fscope],[data-rmroot],#sumBtn');
   if (!t) return;
   if (t.dataset.step) return selectStep(t.dataset.step);
   if (t.dataset.left) return showLeft(t.dataset.left);
@@ -1028,6 +1035,7 @@ document.addEventListener('click', async e => {
   if (t.hasAttribute('data-chatclose')) return closeChat();
   if (t.dataset.file) return goFile(t.dataset.file, t.dataset.line);
   if (t.dataset.mode) { S.fileMode = t.dataset.mode; return route(true); }
+  if (t.dataset.fscope) { S.fileScope = t.dataset.fscope; return route(true); }
   if (t.dataset.rmroot) return saveRoots(S.roots.filter(r => r !== t.dataset.rmroot));
   if (t.id === 'sumBtn') { S.autoFired = S.sig; return summarizeNow(); }
   if (t.dataset.open) {
@@ -1144,7 +1152,7 @@ async function drawSystem() {
   if (!$('#sys')) return;
   const fu = focus && g.nodes?.find(n => n.id === focus);
   tool.innerHTML = `<span class="seg"><button class="ghost${tech ? '' : ' on'}" data-sysmode="plain">Plain words</button><button class="ghost${tech ? ' on' : ''}" data-sysmode="tech">Technical</button></span><button class="ghost" data-syswide title="Use the whole width (hides the code)">${S.sysWide ? '⤡ Narrow' : '⤢ Wider'}</button>
-    <span class="muted">${fu ? `Around <b>${esc(tech ? fu.name : human(fu.name.split('.').pop()))}</b> · 2 up, 2 down · <a data-sysread="${esc(fu.id)}">read its code →</a> · <a data-sysfocus="">← back to the change</a>` : 'Around this change · 2 up (who calls it), 2 down (what it calls) · click a box to centre on it'}</span>`;
+    <span class="muted">${fu ? `Around <b>${esc(tech ? fu.name : human(fu.name.split('.').pop()))}</b> · 2 up, 2 down · <a data-file="${esc(fu.file)}" data-line="${fu.line}">open its file →</a> · <a data-sysfocus="">← back to the change</a>` : 'Around this change · 2 up (who calls it), 2 down (what it calls) · click a box to centre on it'}</span>`;
   if (g.error || !g.nodes?.length) { el.innerHTML = `<div class="muted">${esc(g.error ?? 'No functions to draw.')}</div>`; return; }
   // before / after / diff: the same map at the base commit, now, or both with what was added (green), removed (red, dashed) and changed (blue)
   const moved = g.nodes.some(n => n.state !== 'same') || g.edges.some(e => e[2] !== 'same');
@@ -1192,14 +1200,28 @@ async function drawSystem() {
     const m = /flowchart-(s\d+)-\d+$/.exec(n.id), id = m && clicks[m[1]];
     if (!id) return;
     n.classList.add('dlink'); 
-    n.addEventListener('click', () => { S.sysFocus = id; S.sysFocusWt = S.wt; drawSystem(); });
+    n.addEventListener('click', () => { S.sysFocus = id; S.sysFocusWt = S.wt; drawSystem(); showSysCode(g.nodes.find(x => x.id === id)); });
   });
+}
+// a box on the System map: its code on the right, changed or not (a step of the change opens as that step)
+async function showSysCode(n) {
+  const x = n && flatSteps().find(s => s.id === n.id); if (x) return selectStep(`${x.pi}.${x.si}`);
+  const v = $('#stepv'); if (!n || !v) return;
+  const mine = S.sysCodeSeq = (S.sysCodeSeq ?? 0) + 1;
+  const head = `<div class="sysc"><b>${esc(n.name)}</b> <span class="st st-${n.state === 'same' ? 'unchanged' : n.state}">${n.state === 'same' ? 'unchanged' : n.state}</span> <a data-file="${esc(n.file)}" data-line="${n.line}">${esc(n.file)}:${n.line}</a>${n.doc ? `<p class="muted">${esc(n.doc)}</p>` : ''}</div>`;
+  if (n.state === 'removed') { v.innerHTML = head + '<div class="empty">Removed by this change: Full diff on its file shows the old code.</div>'; return; }
+  v.innerHTML = head + '<div class="empty">Loading…</div>';
+  const fd = await fileData(n.file).catch(e => ({ error: e.message }));
+  if (mine !== S.sysCodeSeq || !$('#stepv')) return;
+  if (fd.error) { v.innerHTML = head + `<div class="empty">${esc(fd.error)}</div>`; return; }
+  const b = fd.blocks?.find(b => b.unit === n.id);
+  const rows = b ? fd.rows.slice(b.from, b.to + 1) : fd.rows.filter(r => r.t !== '-' && r.n >= n.line && r.n < n.line + 40);
+  v.innerHTML = head + await codeHtml(rows, fd.lang, fd.effects, fd.shorts, fd.path);
 }
 document.addEventListener('click', e => {
   const sw = e.target.closest('[data-syswhen]'); if (sw) { S.sysWhen = sw.dataset.syswhen; return drawSystem(); }
   if (e.target.closest('[data-syswide]')) { S.sysWide = !S.sysWide; $('.fp')?.classList.toggle('sys-wide', S.sysWide); return drawSystem(); }
   const m = e.target.closest('[data-sysmode]'); if (m) { S.sysMode = m.dataset.sysmode; store.set('sysMode', S.sysMode); return drawSystem(); }
-  const rd = e.target.closest('[data-sysread]'); if (rd) return openUnit(rd.dataset.sysread);
   const f = e.target.closest('[data-sysfocus]'); if (f) { S.sysFocus = ''; return drawSystem(); }
 });
 S.sysMode = store.get('sysMode', 'plain');
