@@ -119,6 +119,10 @@ Cut: embeddings, ML clustering, a graph database. Call graph + names + one Claud
 - Done: 3 small fixture repos (one feature, two mixed features, pure move/refactor), expected tasks asserted.
 - Size: M. Deps: 2.
 
+### 19. Open in its own Chromium window
+- Done: on start, open diffmap as an app window (`--app=http://localhost:4317`, no tabs or address bar) in the first Chromium-family browser found: `DIFFMAP_BROWSER` path, else Chromium, Chrome, Edge, Brave (Windows / macOS / Linux paths). Own profile folder next to `config.json` so it opens a separate window even when the browser is already running. Falls back to the default browser; `NO_OPEN=1` still opens nothing. Today: `exec('start …')` in `src/server.ts` listen callback.
+- Size: S.
+
 ## Cut
 - Monaco full-file diff as a main view (keep as "open raw diff" link only).
 - Frontend (Angular/React) analysis: user is backend-first.
