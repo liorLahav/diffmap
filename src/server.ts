@@ -10,7 +10,7 @@ import { scanWorktrees, resolveBase, signature, collectDiff, listSource, NOISE, 
 import type { Worktree, DiffFile } from './git.ts';
 import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, layerOf, isCode, isTest } from './analyze.ts';
 import type { FileInfo, Flow, Row, Block, Unit } from './analyze.ts';
-import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat, checkRules, rulesJob, RISKS, CHECK_V, fixFinding, fixJob, writeNotes, notesJob, drawDiagram, diagramJob } from './claude.ts';
+import { cache, summarize, jobOf, enabled as claudeEnabled, explainLines, chat, checkRules, rulesJob, RISKS, CHECK_V, fixFinding, fixJob, writeNotes, notesJob, drawDiagram, diagramJob, usage } from './claude.ts';
 import { checksFor, rulesOf } from './checks.ts';
 import type { CheckRun } from './checks.ts';
 import { buildTasks } from './tasks.ts';
@@ -52,10 +52,14 @@ const config: { roots: string[]; reviewPrompt?: string } = existsSync(CONFIG) ? 
 // the Claude check's cache key: the change + rules (rulesKey) + your review prompt
 const rk = (r: { rulesKey?: string }) => r.rulesKey && (config.reviewPrompt ? sha1(r.rulesKey + '0' + config.reviewPrompt) : r.rulesKey);
 
+// one scan at a time, shared by every request that needs it: 87 sidebar requests used to start 87 scans (~23k git processes, 27s frozen)
 let worktrees: Worktree[] = [];
 let scannedAt = 0;
+let scanning: Promise<Worktree[]> | undefined;
+const rescan = () => scanning ??= scanWorktrees(config.roots).then(l => { worktrees = l; scannedAt = Date.now(); return l; }).finally(() => { scanning = undefined; });
 async function getWorktrees(force = false) {
-  if (force || Date.now() - scannedAt > 5000) { worktrees = await scanWorktrees(config.roots); scannedAt = Date.now(); }
+  if (force || !scannedAt) return rescan();
+  if (Date.now() - scannedAt > 30_000) rescan().catch(() => {}); // stale: refresh in the background, answer from the last list
   return worktrees;
 }
 
@@ -341,7 +345,8 @@ const readBody = (req: import('node:http').IncomingMessage) => new Promise<strin
 async function knownWt(p: string | null): Promise<string> {
   const wt = resolve(p ?? '');
   const ok = (l: Worktree[]) => l.some(w => w.path.toLowerCase() === wt.toLowerCase());
-  if (!ok(await getWorktrees()) && !ok(await getWorktrees(true))) throw Object.assign(new Error('unknown worktree'), { code: 400 });
+  // a path not in the last list rescans (a new worktree), at most once every 5s: the 3s poll must never rescan every repo
+  if (!ok(await getWorktrees()) && !(Date.now() - scannedAt > 5000 && ok(await getWorktrees(true)))) throw Object.assign(new Error('unknown worktree'), { code: 400 });
   return wt;
 }
 
@@ -358,11 +363,13 @@ createServer(async (req, res) => {
     if (url.pathname === '/mermaid.min.js') return serveStatic(res, join(ROOT, 'node_modules/mermaid/dist'), 'mermaid.min.js');
     if (!url.pathname.startsWith('/api/')) return serveStatic(res, join(ROOT, 'public'), url.pathname.slice(1));
 
+    if (url.pathname === '/api/usage') return send(res, 200, usage);
     if (url.pathname === '/api/worktrees') return send(res, 200, { roots: config.roots, worktrees: await getWorktrees(q.has('force')) });
     if (url.pathname === '/api/roots' && req.method === 'POST') {
       const roots = (JSON.parse(await readBody(req)).roots as string[]).map(r => resolve(r)).filter(r => existsSync(r));
       config.roots = roots.length ? roots : [homedir()];
       writeFileSync(CONFIG, JSON.stringify(config, null, 2));
+      await scanning?.catch(() => {}); // a scan already running uses the old folders: wait for it, then scan the new ones
       return send(res, 200, { roots: config.roots, worktrees: await getWorktrees(true) });
     }
     const wt = await knownWt(q.get('wt'));

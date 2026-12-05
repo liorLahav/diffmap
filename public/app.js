@@ -180,7 +180,8 @@ function renderSide() {
   // two parts: work on this machine (worktrees), then GitHub (open PRs), each grouped by repo
   const active = S.wts.filter(w => w.changes || w.ahead || w.path === S.wt);
   const clean = S.wts.filter(w => !active.includes(w));
-  loadTriage(active.filter(w => w.changes || w.ahead));
+  // list only: the triage line (files, tests, notes) is read for the branch you open, never for every branch at once
+  loadTriage(active.filter(w => w.path === S.wt && (w.changes || w.ahead)));
   const anyPR = Object.values(S.prs).some(p => p.prs?.length);
   const err = Object.values(S.prs).find(p => p.error)?.error;
   const gh = byRepo(S.wts.filter((w, i, a) => S.prs[w.repo]?.prs?.length && a.findIndex(x => x.repo === w.repo) === i))

@@ -10,10 +10,16 @@ export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const EXCLUDE = ['**/package-lock.json', '**/yarn.lock', '**/pnpm-lock.yaml', '**/dist/**', '**/build/**', '**/coverage/**', '**/*.min.js', '**/*.map', '**/*.snap', '**/generated/**', '**/__generated__/**', '.diffmap/**']
   .map(g => `:(exclude,glob)${g}`);
 
-export function git(cwd: string, args: string[]): Promise<string> {
-  return new Promise((res, rej) =>
-    execFile('git', ['-c', 'core.quotepath=off', ...args], { cwd, maxBuffer: 1 << 30, windowsHide: true },
-      (e, out) => (e ? rej(e) : res(out))));
+// at most 8 git processes at once, the rest wait their turn: a scan of ~90 worktrees used to start ~180 at the same moment
+let gitSlots = 8;
+const gitQueue: (() => void)[] = [];
+export async function git(cwd: string, args: string[]): Promise<string> {
+  if (gitSlots > 0) gitSlots--; else await new Promise<void>(r => gitQueue.push(r));
+  try {
+    return await new Promise((res, rej) =>
+      execFile('git', ['-c', 'core.quotepath=off', ...args], { cwd, maxBuffer: 1 << 30, windowsHide: true },
+        (e, out) => (e ? rej(e) : res(out))));
+  } finally { const next = gitQueue.shift(); if (next) next(); else gitSlots++; }
 }
 export const tryGit = (cwd: string, args: string[]) => git(cwd, args).catch(() => '');
 const sha1 = (s: string) => createHash('sha1').update(s).digest('hex');

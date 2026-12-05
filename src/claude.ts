@@ -37,6 +37,14 @@ export interface Job { state: 'idle' | 'running' | 'error'; error?: string; vers
 const jobs = new Map<string, Job>();
 export const jobOf = (key: string): Job => jobs.get(key) ?? { state: enabled ? 'idle' : 'error', error: enabled ? undefined : 'disabled (DIFFMAP_CLAUDE=0)', version: 0 };
 
+/** Tokens spent by diffmap's own Claude calls since the server started: logged per call, totals at /api/usage */
+export const usage = { calls: 0, input: 0, output: 0, usd: 0 };
+function countUsage(model: string, u: Record<string, number>, usd: number) {
+  const input = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0), output = u.output_tokens ?? 0;
+  usage.calls++; usage.input += input; usage.output += output; usage.usd += usd;
+  console.log(`claude ${model}: ${input} in, ${output} out, $${usd.toFixed(4)} (total ${usage.calls} calls, ${usage.input + usage.output} tokens, $${usage.usd.toFixed(2)})`);
+}
+
 function ask(prompt: string, o: { cwd?: string; model?: string; args?: string[]; env?: Record<string, string> } = {}): Promise<string> {
   // one-shot calls save no chat: it would land in the branch folder's chat list and hide the agent's own chat
   return askFull(prompt, { ...o, args: ['--no-session-persistence', ...(o.args ?? [])] }).then(r => r.result);
@@ -52,8 +60,9 @@ function askFull(prompt: string, o: { cwd?: string; model?: string; args?: strin
     p.on('error', rej);
     p.on('close', code => {
       clearTimeout(timer);
-      let j: { is_error?: boolean; result?: string; session_id?: string } | undefined;
+      let j: { is_error?: boolean; result?: string; session_id?: string; total_cost_usd?: number; usage?: Record<string, number> } | undefined;
       try { j = JSON.parse(out); } catch { /* not json */ }
+      if (j?.usage) countUsage(o.model ?? MODEL, j.usage, j.total_cost_usd ?? 0);
       // an error with no text (login expired, rate limit, no credit) came back as a raw JSON dump: say it in words
       if (code || j?.is_error) return rej(new Error(j?.result ? String(j.result) : j ? 'Claude Code answered with an error and no text. Run `claude` in a terminal to check the login and limits.' : (err || out).trim().slice(0, 300) || `claude exited with code ${code}`));
       res({ result: j?.result ?? out, session: j?.session_id });
