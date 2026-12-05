@@ -3,6 +3,7 @@
 // Local worktrees only (they load the repo's own code/config): tsc (the repo's TypeScript), Knip (unused files/exports/deps).
 // The repo's written rules (CLAUDE.md / AGENTS.md) are checked by Claude on demand (claude.ts).
 import { spawn } from 'node:child_process';
+import { killTree } from './claude.ts';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, rmSync, readdirSync } from 'node:fs';
 import { join, dirname, delimiter, relative } from 'node:path';
 import { tmpdir, homedir } from 'node:os';
@@ -33,7 +34,8 @@ function run(cmd: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv):
     let out = '', err = '';
     p.stdout.on('data', d => (out += d));
     p.stderr.on('data', d => (err += d));
-    const t = setTimeout(() => p.kill(), 180_000);
+    // past 3 minutes: answer at once and stop it (and what it started), without waiting on a process that ignores the stop
+    const t = setTimeout(() => { res({ code: -1, out: '', err: 'took more than 3 minutes and was stopped' }); killTree(p); }, 180_000);
     p.on('close', code => { clearTimeout(t); res({ code: code ?? -1, out, err }); });
     p.on('error', e => { clearTimeout(t); res({ code: -1, out, err: e.message }); });
   });
@@ -152,7 +154,7 @@ async function eslint(wt: string, paths: string[]): Promise<Finding[] | string> 
   const bin = join(wt, 'node_modules', 'eslint', 'bin', 'eslint.js');
   if (!existsSync(bin)) return 'skipped: the project uses ESLint, but it is not installed (run npm install in the repo)';
   if (!paths.length) return [];
-  const { out, err } = await run(process.execPath, [bin, '-f', 'json', '--no-error-on-unmatched-pattern', ...paths], wt);
+  const { out, err } = await run(process.execPath, [bin, '-f', 'json', '--no-error-on-unmatched-pattern', '--', ...paths], wt);
   const j = (() => { try { return JSON.parse(out.slice(out.indexOf('['))); } catch { return undefined; } })();
   if (!j) throw new Error(err.split('\n').filter(Boolean).pop() ?? 'no output');
   return j.flatMap((f: { filePath: string; messages: { ruleId: string | null; line?: number; message: string; severity: number }[] }) => f.messages.map(m => ({

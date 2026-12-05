@@ -56,24 +56,40 @@ const bare = (system: string) => ['--system-prompt', system, '--tools', '', '--s
 // calls that read the repo load only the tools they use (Read/Grep/Glob, +Edit to fix), and not the user's MCP servers and skills:
 // the full tool list is most of Claude Code's ~40k start-up tokens (an Ask Claude question measured 47.6k -> 13.8k)
 const LEAN = ['--strict-mcp-config', '--disable-slash-commands', '--tools', 'Read,Grep,Glob'];
+/** stop a process and the ones it started. Windows: through the shell it runs in, so taskkill the whole tree; elsewhere SIGTERM, then SIGKILL */
+export function killTree(p: import('node:child_process').ChildProcess) {
+  if (p.exitCode != null || p.signalCode != null) return;
+  if (process.platform === 'win32' && p.pid) { spawn('taskkill', ['/pid', String(p.pid), '/t', '/f'], { windowsHide: true }).on('error', () => p.kill()); return; }
+  p.kill();
+  setTimeout(() => { if (p.exitCode == null && p.signalCode == null) p.kill('SIGKILL'); }, 5_000).unref();
+}
 function askFull(prompt: string, o: { cwd?: string; model?: string; args?: string[]; env?: Record<string, string> } = {}): Promise<{ result: string; session?: string }> {
   return new Promise((res, rej) => {
     // default cwd=tmp so the repo's CLAUDE.md/hooks don't load; prompt via stdin (no arg-length limits)
     // Windows runs claude through a shell, which would split an argument at its spaces and drop an empty one: quote those
     const q = (a: string) => process.platform === 'win32' && (!a || /\s/.test(a)) ? `"${a}"` : a;
     const p = spawn('claude', ['-p', '--output-format', 'json', '--model', o.model ?? MODEL, ...(o.args ?? [])].map(q), { cwd: o.cwd ?? tmpdir(), env: o.env && { ...process.env, ...o.env }, shell: process.platform === 'win32', windowsHide: true });
-    let out = '', err = '';
+    let out = '', err = '', done = false;
     p.stdout.on('data', d => (out += d));
     p.stderr.on('data', d => (err += d));
-    const timer = setTimeout(() => p.kill(), 6 * 60_000);
-    p.on('error', rej);
-    p.on('close', code => {
+    p.stdin.on('error', () => { /* it ended before reading the prompt: 'close' says why */ });
+    // past the time limit: give up at once (never wait on a process that ignores the stop), and stop it and all it started
+    const timer = setTimeout(() => {
+      done = true;
+      rej(new Error('Claude Code took more than 6 minutes and was stopped. Try again.'));
+      killTree(p);
+    }, 6 * 60_000);
+    p.on('error', e => { clearTimeout(timer); if (!done) { done = true; rej(e); } });
+    p.on('close', (code, signal) => {
       clearTimeout(timer);
+      if (done) return;
+      done = true;
       let j: { is_error?: boolean; result?: string; session_id?: string; total_cost_usd?: number; usage?: Record<string, number> } | undefined;
       try { j = JSON.parse(out); } catch { /* not json */ }
       if (j?.usage) countUsage(o.model ?? MODEL, j.usage, j.total_cost_usd ?? 0);
       // an error with no text (login expired, rate limit, no credit) came back as a raw JSON dump: say it in words
-      if (code || j?.is_error) return rej(new Error(j?.result ? String(j.result) : j ? 'Claude Code answered with an error and no text. Run `claude` in a terminal to check the login and limits.' : (err || out).trim().slice(0, 300) || `claude exited with code ${code}`));
+      // stopped by a signal (code null) is a failure too: its empty answer must never be saved as "nothing found"
+      if (code !== 0 || j?.is_error) return rej(new Error(j?.result ? String(j.result) : j ? 'Claude Code answered with an error and no text. Run `claude` in a terminal to check the login and limits.' : (err || out).trim().slice(0, 300) || (code == null ? `Claude Code was stopped (${signal ?? 'killed'})` : `claude exited with code ${code}`)));
       res({ result: j?.result ?? out, session: j?.session_id });
     });
     p.stdin.end(prompt);
@@ -323,7 +339,10 @@ ${code}`;
   Promise.allSettled([read(), read()]).then(rs => {
     const ok = rs.flatMap(r => r.status === 'fulfilled' ? [r.value] : []);
     if (!ok.length) throw (rs[0] as PromiseRejectedResult).reason;
-    (cache.rules ??= {})[key] = mergeHits(ok.flatMap(t => { try { return parse(t); } catch { return []; } }));
+    // only answers with a list count: an answer that is no list is not "nothing found", and must not be saved as that
+    const lists = ok.flatMap(t => { try { return /\[[\s\S]*\]/.test(t) ? [parse(t)] : []; } catch { return []; } });
+    if (!lists.length) throw new Error('Claude answered without a list of findings. Try again.');
+    (cache.rules ??= {})[key] = mergeHits(lists.flat());
     save();
     ruleJobs.delete(key);
   }).catch(e => ruleJobs.set(key, { state: 'error', error: String(e.message ?? e) }));

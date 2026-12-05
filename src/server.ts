@@ -8,7 +8,7 @@ import { exec } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import type { NavAsk } from './nav.worker.ts';
-import { scanWorktrees, resolveBase, signature, collectDiff, listSource, blobs, NOISE, git, tryGit } from './git.ts';
+import { scanWorktrees, resolveBase, signature, collectDiff, listSource, blobs, NOISE, git, tryGit, plainFile } from './git.ts';
 import type { Worktree, DiffFile } from './git.ts';
 import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, layerOf, isCode, isTest } from './analyze.ts';
 import type { FileInfo, Flow, Row, Block, Unit } from './analyze.ts';
@@ -161,9 +161,8 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
   for (const p of (await listSource(wt)).slice(0, 6000)) {
     if (diff.has(p) || !isCode(p) || NOISE.test(p) || isTest(p)) continue;
     const abs = join(wt, p);
-    let st: import('node:fs').Stats;
-    try { st = statSync(abs); } catch { continue; }
-    if (st.size > 400_000) continue;
+    const st = plainFile(wt, p);
+    if (!st || st.size > 400_000) continue;
     files.set(p, parseCached(p, blob.get(p) ?? `${abs}:${st.mtimeMs}:${st.size}`, () => readFileSync(abs, 'utf8')));
   }
   const changed = new Set<string>();
@@ -323,7 +322,8 @@ function fileView(r: Review, wt: string, path: string, known = false) {
     // unchanged file reached by a flow: show it as plain context
     const info = r.files.get(path);
     if (!info && !known) return undefined;
-    if (statSync(join(wt, path)).size > 1_000_000) return null; // too big: never read whole
+    const st = plainFile(wt, path);
+    if (!st || st.size > 1_000_000) return null; // too big: never read whole. A link, pipe or device: never read
     const text = readFileSync(join(wt, path), 'utf8');
     if ( text.includes('\0')) return null; // ponytail: binary sniff = NUL byte
     rows = text.replace(/\r/g, '').split('\n').map((s, i) => ({ t: ' ' as const, o: i + 1, n: i + 1, s }));
@@ -433,11 +433,14 @@ createServer(async (req, res) => {
     const wt = await knownWt(q.get('wt'));
     if (url.pathname === '/api/worktree/delete' && req.method === 'POST') {
       // delete a local branch: its worktree folder (uncommitted work goes with it) and the branch. The page asks first
-      const main = /^worktree (.+)$/m.exec(await git(wt, ['worktree', 'list', '--porcelain']))?.[1];
-      const branch = worktrees.find(w => w.path.toLowerCase() === wt.toLowerCase())?.branch;
+      // the branch as git says it is now, not as the last scan saw it: the worktree may have switched branches since (then that one goes)
+      const blocks = (await git(wt, ['worktree', 'list', '--porcelain'])).split(/\r?\n\r?\n/);
+      const main = /^worktree (.+)$/m.exec(blocks[0] ?? '')?.[1];
+      const mine = blocks.find(b => { const p = /^worktree (.+)$/m.exec(b)?.[1]; return !!p && resolve(p).toLowerCase() === wt.toLowerCase(); });
+      const branch = mine && (/^branch refs\/heads\/(.+)$/m.exec(mine)?.[1] ?? 'detached');
       if (!main || resolve(main).toLowerCase() === wt.toLowerCase()) return send(res, 400, { error: "This is the repo's main folder, not a worktree: delete it by hand if you mean it" });
       if (!branch || /^(main|master)$/.test(branch)) return send(res, 400, { error: `Will not delete the ${branch ?? 'unknown'} branch` });
-      await git(main, ['worktree', 'remove', '--force', wt]);
+      await git(main, ['worktree', 'remove', '--force', wt], 600_000); // a big folder (node_modules) takes a while to delete
       if (branch !== 'detached') await tryGit(main, ['branch', '-D', '--end-of-options', branch]);
       for (const k of reviews.keys()) if (k.startsWith(wt + '|')) reviews.delete(k); // its review is gone with it
       return send(res, 200, { roots: config.roots, worktrees: await getWorktrees(true) });
@@ -617,8 +620,10 @@ Question: ${message}`;
       for (const e of plan.edits!) {
         const abs = resolve(wt, e.path);
         const rel = relative(wt, abs).replace(/\\/g, '/');
-        if (!rel || rel === '..' || rel.startsWith('../') || isAbsolute(rel) || rel.split('/').includes('.git')) return send(res, 200, { ok: false, say: `Claude's fix touches ${e.path}, outside this folder. Not offered.` });
+        if (!rel || rel === '..' || rel.startsWith('../') || isAbsolute(rel) || rel.split('/').some(x => x.toLowerCase() === '.git')) return send(res, 200, { ok: false, say: `Claude's fix touches ${e.path}, outside this folder. Not offered.` });
         let text = texts.get(rel);
+        // a plain file really inside the folder: not through a link (a link can lead anywhere, Apply would write there)
+        if (text == null && !plainFile(wt, rel)) return send(res, 200, { ok: false, say: `Claude's fix is for ${rel}, which is not a plain file in this folder. Not offered.` });
         if (text == null) { try { text = readFileSync(abs, 'utf8'); } catch { return send(res, 200, { ok: false, say: `Claude's fix is for ${rel}, which is not there.` }); } }
         const at = text.indexOf(e.old);
         if (at < 0 || text.indexOf(e.old, at + 1) >= 0) return send(res, 200, { ok: false, say: `Claude's fix did not match ${rel} exactly. Press Fix again.` });
@@ -634,11 +639,19 @@ Question: ${message}`;
     if (url.pathname === '/api/fix/apply' && req.method === 'POST') {
       const { id } = JSON.parse(await readBody(req)), plan = fixPlans.get(id);
       if (!plan || plan.wt !== wt) return send(res, 200, { ok: false, say: 'This fix is gone (diffmap restarted). Press Fix again.' });
-      for (const [p, h] of plan.was) if (sha1(readFileSync(join(wt, p), 'utf8')) !== h) return send(res, 200, { ok: false, say: `${p} changed since Claude worked out this fix. Press Fix again.` });
-      for (const e of plan.edits) {
-        const abs = resolve(wt, e.path), text = readFileSync(abs, 'utf8'), at = text.indexOf(e.old);
-        writeFileSync(abs, text.slice(0, at) + e.new + text.slice(at + e.old.length));
+      // work out every file first, write only if all of them still are what you saw (never half a fix)
+      const out = new Map<string, string>();
+      for (const [p, h] of plan.was) {
+        let text: string | undefined;
+        try { text = plainFile(wt, p) && readFileSync(join(wt, p), 'utf8'); } catch { /* gone */ }
+        if (text == null || sha1(text) !== h) return send(res, 200, { ok: false, say: `${p} changed since Claude worked out this fix. Press Fix again.` });
+        out.set(p, text);
       }
+      for (const e of plan.edits) {
+        const p = relative(wt, resolve(wt, e.path)).replace(/\\/g, '/'), text = out.get(p)!, at = text.indexOf(e.old);
+        out.set(p, text.slice(0, at) + e.new + text.slice(at + e.old.length));
+      }
+      for (const [p, text] of out) writeFileSync(join(wt, p), text);
       fixPlans.delete(id);
       return send(res, 200, { ok: true });
     }

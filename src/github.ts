@@ -6,7 +6,7 @@ import { git, tryGit } from './git.ts';
 export interface PR { number: number; title: string; body: string; author: string; url: string; draft: boolean; head: string; base: string; issues: { number: number; title: string }[] }
 
 let tokenP: Promise<string> | undefined;
-const token = () => (tokenP ??= new Promise(r => execFile('gh', ['auth', 'token'], { windowsHide: true }, (e, out) => r(e ? '' : out.trim()))));
+const token = () => (tokenP ??= new Promise(r => execFile('gh', ['auth', 'token'], { windowsHide: true, timeout: 15_000 }, (e, out) => r(e ? '' : out.trim()))));
 
 // biome-ignore lint/suspicious/noExplicitAny: raw GitHub JSON, read field by field below
 async function api(path: string): Promise<any> {

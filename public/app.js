@@ -21,12 +21,17 @@ const api = async (path, params = {}, opts) => {
   for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v ?? '');
   const show = !opts?.quiet && !QUIET.test(u.pathname);
   if (show) bar(1);
+  // opts.timeout: give up after that many ms (a hung answer must not leave the page waiting for good)
+  const ac = opts?.timeout ? new AbortController() : undefined, t = ac && setTimeout(() => ac.abort(), opts.timeout);
   try {
-    const r = await fetch(u, opts);
+    const r = await fetch(u, ac ? { ...opts, signal: ac.signal } : opts);
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || r.statusText);
     return j;
-  } finally { if (show) bar(-1); }
+  } catch (e) {
+    if (e.name === 'AbortError') throw new Error(`no answer from diffmap after ${opts.timeout / 1000} s`);
+    throw e;
+  } finally { clearTimeout(t); if (show) bar(-1); }
 };
 const P = () => ({ wt: S.wt, base: S.base });
 
@@ -68,15 +73,19 @@ async function loadReview(quiet) {
   if (!S.wt) { $('#view').innerHTML = '<div class="empty">No git repos found. Add a folder on the left.</div>'; return; }
   S.base = S.pr?.wt === S.wt ? 'pr:' + S.pr.n : store.get('base:' + S.wt, '');
   renderTop();
+  const asked = S.wt + '|' + S.base;
   try {
-    const asked = S.wt + '|' + S.base;
-    const r = await api('/api/review', P(), quiet ? { quiet } : undefined);
+    const r = await api('/api/review', P(), { quiet, timeout: 180000 });
     if (asked !== S.wt + '|' + S.base) return; // you picked another branch meanwhile: this answer is stale
+    S.reviewErr = 0;
     if (S.review?.sig !== r.sig) { S.files.clear(); PSEUDO.clear(); psGen++; if (S.sig) S.lastSigChange = Date.now(); } // words are by row: another branch or diff has other rows
     S.review = r; S.sig = r.sig; S.cv = r.claude.version;
     if (S.reviewPrompt === undefined) { S.reviewPrompt = ''; api('/api/review-prompt', P()).then(j => { S.reviewPrompt = j.prompt; }).catch(() => {}); }
     if (S.wts.length) renderSide(); // the open change's triage line counts from the loaded review
   } catch (e) {
+    if (asked !== S.wt + '|' + S.base) return; // a late error from a branch you left: not about this one
+    S.reviewErr = Date.now(); // the live check tries again a bit later
+    if (quiet && S.review) { console.warn('refresh failed, showing the last one:', e.message); return; } // a refresh failed: keep what you see
     S.review = null;
     $('#view').innerHTML = `<div class="empty">Could not read this diff: ${esc(e.message)}</div>`;
     renderTop();
@@ -105,9 +114,12 @@ async function summarizeNow() {
 
 // live updates: diff changes and finished Claude jobs
 setInterval(async () => {
-  if (!S.wt || document.hidden || !S.review) return;
+  if (!S.wt || document.hidden) return;
+  if (!S.review) { if (S.reviewErr && Date.now() - S.reviewErr > 15000) { S.reviewErr = Date.now(); loadReview(true); } return; } // could not read it: try again every 15 s
+  if (S.polling) return; // the last check is still going (a slow refresh): never pile them up
+  S.polling = true;
   try {
-    const s = await api('/api/sig', P());
+    const s = await api('/api/sig', P(), { timeout: 30000 });
     if (S.ui && s.ui !== S.ui) return location.reload(); // diffmap itself was updated
     S.ui = s.ui;
     if (s.sig !== S.sig || s.claude.version !== S.cv) {
@@ -115,7 +127,7 @@ setInterval(async () => {
       await loadReview(true);
     } else if (S.review.notesHelp?.job.state === 'running') await loadReview(true); // Claude is writing notes: refresh so the card follows the job (done or failed)
     else maybeAutoSummarize();
-  } catch { /* server restarting */ }
+  } catch { /* server restarting */ } finally { S.polling = false; }
 }, 3000);
 setInterval(() => loadWorktrees(), 15000);
 
@@ -262,7 +274,7 @@ const go = h => { location.hash = h; };
 const wtUrl = (wt, h = '#/') => '?wt=' + encodeURIComponent(wt) + h;
 function switchWt(wt, push) {
   endChat(); S.pr = null; store.set('pr', null); S.wt = wt; store.set('wt', wt);
-  S.review = null; S.sig = null; S.lastSigChange = 0; S.filter = ''; gotoHits = []; if ($('#gotoin')) $('#gotoin').value = '';
+  S.review = null; S.sig = null; S.reviewErr = 0; S.lastSigChange = 0; S.filter = ''; gotoHits = []; if ($('#gotoin')) $('#gotoin').value = '';
   $('#view').innerHTML = '<div class="empty">Loading…</div>';
   if (push) history.pushState(null, '', wtUrl(wt));
   renderSide();

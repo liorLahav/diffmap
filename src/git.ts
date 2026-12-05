@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, resolve, basename } from 'node:path';
+import { readdirSync, readFileSync, statSync, lstatSync, realpathSync } from 'node:fs';
+import { join, resolve, basename, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { Row } from './analyze.ts';
 import { NOISE } from './analyze.ts';
@@ -13,13 +13,29 @@ const EXCLUDE = ['**/package-lock.json', '**/yarn.lock', '**/pnpm-lock.yaml', '*
 // at most 8 git processes at once, the rest wait their turn: a scan of ~90 worktrees used to start ~180 at the same moment
 let gitSlots = 8;
 const gitQueue: (() => void)[] = [];
-export async function git(cwd: string, args: string[]): Promise<string> {
+// every git call has a time limit: one stuck call (git-crypt, a filter or hook waiting for input, a hung network drive) held its slot
+// for good, and 8 of them froze all of diffmap. Never asks for a password in the terminal either: there is none to answer it
+const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+export async function git(cwd: string, args: string[], timeout = args[0] === 'fetch' ? 300_000 : 60_000): Promise<string> {
   if (gitSlots > 0) gitSlots--; else await new Promise<void>(r => gitQueue.push(r));
   try {
     return await new Promise((res, rej) =>
-      execFile('git', ['-c', 'core.quotepath=off', ...args], { cwd, maxBuffer: 1 << 30, windowsHide: true },
-        (e, out) => (e ? rej(e) : res(out))));
+      execFile('git', ['-c', 'core.quotepath=off', ...args], { cwd, maxBuffer: 1 << 30, windowsHide: true, timeout, killSignal: 'SIGKILL', env: GIT_ENV },
+        (e, out) => (e ? rej(e.killed ? new Error(`git ${args[0]} took more than ${timeout / 1000} s and was stopped`) : e) : res(out))));
   } finally { const next = gitQueue.shift(); if (next) next(); else gitSlots++; }
+}
+/** a plain file inside the folder: never a link, a pipe or a device. A branch can add a link to /dev/zero (it hung diffmap)
+ *  or to ~/.ssh/id_rsa (it showed it, and sent it to Claude), and a link to a folder leads outside the same way */
+const realRoots = new Map<string, string>();
+export function plainFile(wt: string, rel: string): import('node:fs').Stats | undefined {
+  try {
+    const abs = join(wt, rel), st = lstatSync(abs);
+    if (!st.isFile()) return undefined;
+    let root = realRoots.get(wt);
+    if (!root) { root = realpathSync(wt); realRoots.set(wt, root); }
+    const real = realpathSync(abs);
+    return real.startsWith(root.endsWith(sep) ? root : root + sep) ? st : undefined;
+  } catch { return undefined; }
 }
 export const tryGit = (cwd: string, args: string[]) => git(cwd, args).catch(() => '');
 const sha1 = (s: string) => createHash('sha1').update(s).digest('hex');
@@ -148,7 +164,7 @@ export async function collectDiff(wt: string, base: Base): Promise<Map<string, D
   for (const f of files.values()) if (f.status === 'R' && !f.rows?.length && !f.binary && !f.big) {
     let text = '';
     if (base.to) text = await tryGit(wt, ['show', `${base.to}:${f.path}`]);
-    else try { text = readFileSync(join(wt, f.path), 'utf8'); } catch { /* gone meanwhile */ }
+    else if (plainFile(wt, f.path)) try { text = readFileSync(join(wt, f.path), 'utf8'); } catch { /* gone meanwhile */ }
     if (!text || text.length > 1_000_000 || text.includes('\0')) continue;
     const lines = text.replace(/\r/g, '').split('\n');
     if (lines.at(-1) === '') lines.pop();
@@ -157,7 +173,9 @@ export async function collectDiff(wt: string, base: Base): Promise<Map<string, D
   if (!base.to) for (const p of await untracked(wt)) {
     let text = '';
     let size = 0;
-    try { size = statSync(join(wt, p)).size; if (size < 1_000_000) text = readFileSync(join(wt, p), 'utf8'); } catch { continue; }
+    const st = plainFile(wt, p);
+    if (!st) { files.set(p, { path: p, status: 'A', add: 0, del: 0, binary: true }); continue; } // a link, pipe or device: listed, never read
+    try { size = st.size; if (size < 1_000_000) text = readFileSync(join(wt, p), 'utf8'); } catch { continue; }
     if (size >= 1_000_000) { files.set(p, { path: p, status: 'A', add: 0, del: 0, big: true }); continue; }
     if (text.includes('\0')) { files.set(p, { path: p, status: 'A', add: 0, del: 0, binary: true }); continue; }
     const lines = text.replace(/\r/g, '').split('\n');
@@ -182,7 +200,7 @@ async function bigFiles(wt: string, base: Base, paths: string[]): Promise<Set<st
         const m = /^\S+ blob \S+\s+(\d+)\t(.*)$/.exec(l); if (m && +m[1] > BIG_FILE) out.add(m[2]);
       }
     }
-    if (!base.to) for (const p of chunk) try { if (statSync(join(wt, p)).size > BIG_FILE) out.add(p); } catch { /* deleted */ }
+    if (!base.to) for (const p of chunk) { const st = plainFile(wt, p); if (st && st.size > BIG_FILE) out.add(p); }
   }
   return out;
 }
