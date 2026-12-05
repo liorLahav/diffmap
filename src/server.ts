@@ -403,11 +403,15 @@ createServer(async (req, res) => {
       for (const g of [A, B]) for (const u of g.values()) for (const c of u.calls) (callers.get(c) ?? callers.set(c, new Set()).get(c)!).add(u.id);
       const calls = (id: string) => [...new Set([...(A.get(id)?.calls ?? []), ...(B.get(id)?.calls ?? [])])];
       const gone = [...B.values()].filter(u => !A.has(u.id) && r.diff.has(u.file) && (u.kind === 'function' || u.kind === 'method'));
-      const seeds = focus && has(focus) ? [focus] : [...[...A.values()].filter(u => u.change && (u.kind === 'function' || u.kind === 'method')), ...gone].map(u => u.id).filter(has).slice(0, 40);
+      // what changed, most telling first: edited and removed functions, then new ones in existing files, then a brand-new file's. Past 60 the map says how many it left out
+      const fileNew = (u: Unit) => r.diff.get(u.file)?.status === 'A';
+      const rank = (u: Unit) => (!A.has(u.id) || u.change === 'changed' ? 0 : !fileNew(u) ? 1 : 2);
+      const allSeeds = [...[...A.values()].filter(u => u.change && (u.kind === 'function' || u.kind === 'method')), ...gone].filter(u => has(u.id)).sort((a, b) => rank(a) - rank(b));
+      const seeds = focus && has(focus) ? [focus] : allSeeds.slice(0, 60).map(u => u.id);
       const keep = new Set(seeds);
       const walk = (next: (id: string) => string[], depth: number) => {
         let front = seeds;
-        for (let d = 0; d < depth && keep.size < 70; d++) { front = [...new Set(front.flatMap(next))].filter(id => has(id) && !keep.has(id)); front.forEach(id => keep.add(id)); }
+        for (let d = 0; d < depth && keep.size < 90; d++) { front = [...new Set(front.flatMap(next))].filter(id => has(id) && !keep.has(id)); front.forEach(id => keep.add(id)); }
       };
       walk(id => [...(callers.get(id) ?? [])], up); walk(calls, down);
       const facts = (u?: Unit) => u?.facts.filter(f => f.kind !== 'migration' && f.kind !== 'schema') ?? [];
@@ -415,13 +419,13 @@ createServer(async (req, res) => {
       const nodes = [...keep].map(id => {
         const u = A.get(id) ?? B.get(id)!;
         const state = !B.has(id) ? 'added' : !A.has(id) ? 'removed' : A.get(id)!.change ? 'changed' : 'same';
-        return { id, name: u.name, file: u.file, line: u.start, kind: u.kind, change: A.get(id)?.change, state, doc: u.doc?.slice(0, 160), sig: u.sig?.slice(0, 200), service: serviceIn(svc, u.file), facts: facts(A.get(id)), factsBefore: facts(B.get(id)) };
+        return { id, name: u.name, file: u.file, line: u.start, kind: u.kind, change: A.get(id)?.change, state, doc: u.doc?.slice(0, 160), sig: u.sig?.slice(0, 200), docBefore: B.get(id)?.doc?.slice(0, 160), sigBefore: B.get(id)?.sig?.slice(0, 200), service: serviceIn(svc, u.file), facts: facts(A.get(id)), factsBefore: facts(B.get(id)) };
       });
       const edges = nodes.flatMap(n => calls(n.id).filter(c => keep.has(c) && c !== n.id).map(c => {
         const now = !!A.get(n.id)?.calls.includes(c), then = !!B.get(n.id)?.calls.includes(c);
         return [n.id, c, now && then ? 'same' : now ? 'added' : 'removed'];
       }));
-      return send(res, 200, { focus: focus && has(focus) ? focus : '', seeds, nodes, edges, services: svc });
+      return send(res, 200, { focus: focus && has(focus) ? focus : '', seeds, left: focus && has(focus) ? 0 : Math.max(0, allSeeds.length - seeds.length), nodes, edges, services: svc });
     }
     if (url.pathname === '/api/goto') {
       // Ctrl+P: any function, file or DB table in the whole repo, not only the change. A table lists every function that touches it

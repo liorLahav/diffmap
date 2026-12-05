@@ -280,7 +280,7 @@ const short = (s, n = 70) => (s && s.length > n ? s.slice(0, n - 1) + '…' : s 
 // else one drawn from the call graph. Click a box to read its code below.
 mermaid.initialize({ startOnLoad: false, theme: 'base', securityLevel: 'loose', flowchart: { htmlLabels: true, curve: 'basis', useMaxWidth: true, nodeSpacing: 28, rankSpacing: 38, padding: 12, subGraphTitleMargin: { top: 6, bottom: 10 } },
   themeVariables: { fontSize: '14px', fontFamily: "Outfit, system-ui, sans-serif", background: '#201f19', primaryColor: '#313029', primaryTextColor: '#dfdedb', primaryBorderColor: '#4a483f', lineColor: '#7a776c', edgeLabelBackground: '#201f19', tertiaryColor: '#201f19' } });
-const ML = s => String(s ?? '').replace(/"/g, "'").replace(/[<>]/g, '').replace(/#/g, '♯');
+const ML = s => String(s ?? '').replace(/"/g, "'").replace(/<\/?[a-z][^<>]*>/gi, '').replace(/</g, '‹').replace(/>/g, '›').replace(/#/g, '♯');
 const SHAPE = { start: ['(["', '"])'], decision: ['{{"', '"}}'], data: ['[("', '")]'], screen: ['[/"', '"/]'], outside: ['>"', '"]'], step: ['["', '"]'] };
 const DEFS = `
 classDef new fill:#173d24,stroke:#3fb950,stroke-width:2px,color:#e6ffec
@@ -441,8 +441,9 @@ function problemsIn(u, ign = ignored()) {
 const svcOf = f => (S.review?.services ?? []).find(d => f.startsWith(d + '/')) ?? '';
 // one look for a service everywhere (header, step, map): its own colour, picked from its folder so it never changes.
 // None of them is green, red, blue or amber: those already mean added, removed, changed and the box in focus
-const SVC_HUES = ['#d4895a', '#6fc7d4', '#c9b07a', '#c9828f', '#a8b866', '#8fa3b8'];
-const svcHue = d => SVC_HUES[[...d].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % SVC_HUES.length];
+// (by the service's place in the repo's sorted list, so two services only share a colour past eight)
+const SVC_HUES = ['#d4895a', '#6fc7d4', '#c9b07a', '#c9828f', '#a8b866', '#8fa3b8', '#e0b48a', '#7fc0b0'];
+const svcHue = d => { const i = [...(S.review?.services ?? [])].sort().indexOf(d); return SVC_HUES[(i < 0 ? [...d].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) : i) % SVC_HUES.length]; };
 const svcChip = (d, more = '', tag = 'span') => `<${tag} class="svc" style="--sv:${svcHue(d)}" title="${esc(d)}"${tag === 'a' ? ` data-svcfiles="${esc(d)}"` : ''}><i></i>${esc(d.split('/').pop())}${more ? `<em>${esc(more)}</em>` : ''}</${tag}>`;
 function svcLine(r) {
   if (!r.services?.length) return '';
@@ -856,6 +857,7 @@ function staticRisks(facts) {
 // when you rest on a branch in the sidebar, and when it opens. Code mode: hover a line and its words pop up above it.
 // Words mode: every line reads in words; hover one and its real code pops up ----------
 const PSEUDO = new Map(); // path:rowIndex -> pseudo-code
+let psBusy = 0; const psWait = [];
 S.words = store.get('words', false);
 document.body.classList.toggle('words', S.words);
 async function loadPseudo(code) {
@@ -864,8 +866,11 @@ async function loadPseudo(code) {
   // already here from another view of the same lines: no request
   if (lns.some(l => PSEUDO.has(path + ':' + l.dataset.i))) { code.dataset.ps = 'done'; return wordsIn(code); }
   code.dataset.ps = 'loading'; code.classList.add('psload');
+  // at most 2 of these at once: each can wait on Claude for a while, and the browser only keeps 6 requests open per server,
+  // so more would hold up everything else (the map, the branch list)
+  if (psBusy >= 2) await new Promise(r => psWait.push(r)); else psBusy++;
   try {
-    const { lines } = await api('/api/lines?' + new URLSearchParams(P()), {}, { method: 'POST', body: JSON.stringify({ path, from: Math.min(...is), to: Math.max(...is), pseudo: true }), quiet: true });
+    const { lines } = await api('/api/lines?' + new URLSearchParams(P()), {}, { method: 'POST', body: JSON.stringify({ path, from: Math.min(...is), to: Math.max(...is), pseudo: true }), quiet: true }).finally(() => { const next = psWait.shift(); if (next) next(); else psBusy--; });
     for (const [i, t] of Object.entries(lines)) PSEUDO.set(path + ':' + i, t);
     code.dataset.ps = 'done';
   } catch (e) { code.dataset.ps = 'error'; code.title = 'Pseudo-code failed: ' + e.message; }
@@ -1090,7 +1095,7 @@ document.addEventListener('click', async e => {
   if (t.dataset.file) return goFile(t.dataset.file, t.dataset.line);
   if (t.dataset.mode) { S.fileMode = t.dataset.mode; return route(true); }
   if (t.dataset.fscope) { S.fileScope = t.dataset.fscope; return route(true); }
-  if (t.dataset.svcfiles) { S.filter = t.dataset.svcfiles + '/'; S.fileScope = 'changed'; return go('#/files/'); }
+  if (t.dataset.svcfiles) { S.filter = t.dataset.svcfiles + '/'; S.fileScope = 'changed'; const first = S.review.files.find(f => f.path.startsWith(S.filter))?.path; return first ? goFile(first) : go('#/files/'); }
   if (t.dataset.rmroot) return saveRoots(S.roots.filter(r => r !== t.dataset.rmroot));
   if (t.id === 'sumBtn') { S.autoFired = S.sig; return summarizeNow(); }
   if (t.dataset.open) {
@@ -1198,11 +1203,14 @@ document.addEventListener('click', e => { if (e.target.closest('[data-goto-open]
 const human = n => n.replace(/^Mock|DB$|Repository$|Service$|Resolver$|Controller$/g, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim().toLowerCase().replace(/^./, c => c.toUpperCase());
 const clip = (t, n = 8) => { const w = String(t ?? '').split(/\s+/); return w.slice(0, n).join(' ') + (w.length > n ? '…' : ''); };
 // what part of the system a box is: from what it does (serves a route, runs on an event, touches data), else from its file's name
-const ROLE = n => n.facts.some(f => f.kind === 'route') ? 'API endpoint' : n.facts.some(f => f.kind === 'trigger') ? 'runs on an event or job'
-  : /resolver|controller|routes?\b|handler/i.test(n.file) ? 'API' : /repositor|(^|\/)(db|dao|models?)\/|\.(model|entity|dao)\./i.test(n.file) ? 'data access'
-  : /service/i.test(n.file) ? 'logic' : /(^|\/)(utils?|lib|helpers?|shared|common)\//i.test(n.file) ? 'helper' : '';
+// (from the file's own name, not its folders: services/audit/src/end.ts is not "logic")
+const ROLE = n => { const base = n.file.split('/').pop();
+  return n.facts.some(f => f.kind === 'route') ? 'API endpoint' : n.facts.some(f => f.kind === 'trigger') ? 'runs on an event or job'
+    : /resolver|controller|routes?\b|handler/i.test(base) ? 'API' : /repositor|\.(model|entity|dao)\./i.test(base) || /(^|\/)(db|dao|models?)\//i.test(n.file) ? 'data access'
+    : /service/i.test(base) ? 'logic' : /(^|\/)(utils?|lib|helpers?|shared|common)\//i.test(n.file) || /^(utils?|helpers?)\./i.test(base) ? 'helper' : ''; };
 // what a function gets and gives, read from its signature: "gets items, total → gives id"
-const splitTop = s => { const out = []; let d = 0, cur = ''; for (const c of s) { if ('([{<'.includes(c)) d++; else if (')]}>'.includes(c)) d--; if ((c === ',' || c === ';') && !d) { out.push(cur); cur = ''; } else cur += c; } out.push(cur); return out.map(x => x.trim()).filter(Boolean); };
+// ("=>" closes nothing)
+const splitTop = s => { const out = []; let d = 0, cur = '', prev = ''; for (const c of s) { if ('([{<'.includes(c)) d++; else if (')]}>'.includes(c) && !(c === '>' && prev === '=')) d--; prev = c; if ((c === ',' || c === ';') && !d) { out.push(cur); cur = ''; } else cur += c; } out.push(cur); return out.map(x => x.trim()).filter(Boolean); };
 const fieldsOf = t => { t = t.trim(); return /^\{[\s\S]*\}$/.test(t) ? splitTop(t.slice(1, -1)).map(x => x.split(/[?:=]/)[0].trim()).filter(Boolean) : null; };
 function io(sig) {
   if (!sig) return null;
@@ -1212,20 +1220,24 @@ function io(sig) {
   const gets = splitTop(s.slice(i + 1, j)).map(p => { const c = p.search(/[?]?:(?![^{]*\})/), name = (c < 0 ? p : p.slice(0, c)).replace(/=.*$/, '').replace(/^\.\.\./, '').trim(), fd = fieldsOf(name) ?? fieldsOf(c < 0 ? '' : p.slice(c).replace(/^\??:/, ''));
     return /^\{/.test(name) || (fd && (name.length <= 2 || /^(body|input|dto|data|args|params|payload|options|opts)$/i.test(name))) ? fd?.join(', ') : fd ? `${name} (${fd.join(', ')})` : name; }).filter(Boolean);
   let ret = /^\s*:\s*(.+)$/.exec(s.slice(j + 1))?.[1]?.trim() ?? '';
-  ret = ret.replace(/^Promise<([\s\S]*)>$/, '$1').trim();
+  ret = ret.replace(/\s*=>?\s*$/, '').replace(/^Promise<([\s\S]*)>$/, '$1').trim(); // an arrow function's sig ends in "=>"
   const gives = /^(void|undefined|never|unknown|any)?$/.test(ret) ? '' : fieldsOf(ret)?.join(', ') ?? clip(ret, 3);
   return { gets: gets.slice(0, 4), gives };
 }
 async function drawSystem() {
-  const el = $('#sys'), tool = $('#systool');
+  let el = $('#sys'), tool = $('#systool');
   if (!el) return;
   $('.fp')?.classList.toggle('sys-wide', !!S.sysWide);
+  // only the newest draw lands: fast clicks (mode, box, branch) start several, and an older one must never paint over a newer one
+  const mine = S.sysSeq = (S.sysSeq ?? 0) + 1;
+  if (!el.querySelector('svg')) el.innerHTML = '<div class="muted sysload">Drawing the map…</div>';
   const tech = S.sysMode === 'tech', focus = S.sysFocus && S.sysFocusWt === S.wt ? S.sysFocus : '';
   const g = await api('/api/graph', { ...P(), focus, up: 2, down: 2 }, { quiet: true }).catch(e => ({ error: e.message }));
-  if (!$('#sys')) return;
+  if (mine !== S.sysSeq || !$('#sys')) return;
+  el = $('#sys'); tool = $('#systool'); // the page may have been redrawn meanwhile
   const fu = focus && g.nodes?.find(n => n.id === focus);
   tool.innerHTML = `<span class="seg"><button class="ghost${tech ? '' : ' on'}" data-sysmode="plain">Plain words</button><button class="ghost${tech ? ' on' : ''}" data-sysmode="tech">Technical</button></span><button class="ghost" data-syswide title="Use the whole width (hides the code)">${S.sysWide ? '⤡ Narrow' : '⤢ Wider'}</button>
-    <span class="muted">${fu ? `Around <b>${esc(tech ? fu.name : human(fu.name.split('.').pop()))}</b> · 2 up, 2 down · <a data-file="${esc(fu.file)}" data-line="${fu.line}">open its file →</a> · <a data-sysfocus="">← back to the change</a>` : 'Around this change · 2 up (who calls it), 2 down (what it calls) · click a box to centre on it'}</span>`;
+    <span class="muted">${fu ? `Around <b>${esc(tech ? fu.name : human(fu.name.split('.').pop()))}</b> · 2 up, 2 down · <a data-file="${esc(fu.file)}"${fu.state === 'removed' ? '' : ` data-line="${fu.line}"`}>open its file →</a> · <a data-sysfocus="">← back to the change</a>` : `2 up (who calls it), 2 down (what it calls) · click a box to centre on it${g.left ? ` · <b>${g.left} more changed function${g.left > 1 ? 's' : ''} not drawn</b>: click one in Every step to centre on it` : ''}`}</span>`;
   if (g.error || !g.nodes?.length) { el.innerHTML = `<div class="muted">${esc(g.error ?? 'No functions to draw.')}</div>`; return; }
   // before / after / diff: the same map at the base commit, now, or both with what was added (green), removed (red, dashed) and changed (blue)
   const moved = g.nodes.some(n => n.state !== 'same') || g.edges.some(e => e[2] !== 'same');
@@ -1237,11 +1249,19 @@ async function drawSystem() {
   const link = (l, st) => { if (seen.has(l)) return; seen.add(l); lines.push(l); links.push(when === 'diff' ? st : 'same'); };
   const nid = id => ids.get(id) ?? (ids.set(id, 's' + ids.size), ids.get(id));
   // its one-line story; a summary that only repeats the name says nothing
-  const say1 = n => { const u = S.review.units[n.id], t = (u ? say(u) : n.doc)?.trim(), bare = x => x.toLowerCase().replace(/[^a-z]/g, '');
+  // (the agent's note, Claude's line or the doc comment, never the code-derived summary "x — writes Y". Before: the old doc comment, the new text would describe new code)
+  const say1 = n => { const u = S.review.units[n.id], t = (when === 'before' ? n.docBefore : (u?.note || u?.ai || n.doc))?.trim(), bare = x => x.toLowerCase().replace(/[^a-z]/g, '');
     return t && bare(t) !== bare(n.name.split('.').pop()) ? clip(t.split(/(?<=\.)\s/)[0], 9) : ''; };
   const fkey = f => f.kind + '|' + f.target + '|' + (f.op ?? '');
   // a monorepo: every box sits inside the service (the folder with its own package.json, go.mod…) it lives in
-  const shownN = g.nodes.filter(n => show(n.state));
+  // Before and After draw only what was connected then (or is now): start from what changed and follow that side's calls
+  let shownN = g.nodes.filter(n => show(n.state));
+  if (when !== 'diff') {
+    const ok = new Set(shownN.filter(n => g.seeds.includes(n.id) || n.id === focus).map(n => n.id)), live = new Set(shownN.map(n => n.id));
+    for (let grew = true; grew;) { grew = false; for (const [a, b, st] of g.edges) if (show(st) && live.has(a) && live.has(b) && ok.has(a) !== ok.has(b)) { ok.add(a); ok.add(b); grew = true; } }
+    shownN = shownN.filter(n => ok.has(n.id));
+  }
+  if (!shownN.length) { el.innerHTML = `<div class="muted">${focus ? `<b>${esc(fu?.name ?? 'This function')}</b> does not exist ${when === 'before' ? 'before' : 'after'} the change. Switch to Diff, or <a data-sysfocus="">go back to the change</a>.` : 'Nothing to draw in this view.'}</div>`; return; }
   const svcList = [...new Set(shownN.map(n => n.service).filter(Boolean))], grouped = svcList.length > 0;
   const svcId = s => 'SVC' + svcList.indexOf(s), svcName = s => s.split('/').pop();
   const inSvc = new Map(svcList.map(s => [s, []]));
@@ -1254,15 +1274,23 @@ async function drawSystem() {
   }));
   const calleeOf = (n, f) => { const verb = f.target.split(/\s+/)[0], p = pathOf(f.target);
     return routes.find(r => r.svc !== n.service && (r.verb === verb || r.verb === 'ALL') && r.re.test(p))
-      ?? (svcList.find(s => s !== n.service && f.target.toLowerCase().includes(svcName(s).toLowerCase())) ? { svc: svcList.find(s => s !== n.service && f.target.toLowerCase().includes(svcName(s).toLowerCase())) } : null); };
+      ?? byName(n, f); };
+  // else by name, only for an address that is not a public host: ${BILLING_URL}/x or http://billing:3000/x, never https://api.example.com
+  const byName = (n, f) => { const host = /^(?:https?:\/\/)?([^/:\s$`{]+)/.exec(f.target.replace(/^\w+\s+/, ''))?.[1];
+    if (host?.includes('.')) return null;
+    const s = svcList.find(s => s !== n.service && new RegExp(`(^|[^a-z])${svcName(s).replace(/[^\w-]/g, '')}([^a-z]|$)`, 'i').test(f.target));
+    return s ? { svc: s } : null; };
   // two boxes with the same name (a controller's place and a service's place): add whose it is
   const short = n => human(n.name.split('.').pop()), dup = new Set(shownN.map(short).filter((t, i, a) => a.indexOf(t) !== i));
-  const title = n => dup.has(short(n)) && n.name.includes('.') ? `${short(n)} (${n.name.split('.').slice(-2)[0].replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()})` : short(n);
+  const title1 = n => dup.has(short(n)) && n.name.includes('.') ? `${short(n)} (${n.name.split('.').slice(-2)[0].replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()})` : short(n);
+  // still the same (two classes of one name in two files): add the file
+  const dup2 = new Set(shownN.map(title1).filter((t, i, a) => a.indexOf(t) !== i));
+  const title = n => dup2.has(title1(n)) ? `${title1(n)} · ${n.file.split('/').pop()}` : title1(n);
   for (const n of shownN) {
     const k = nid(n.id);
     const cls = n.id === focus ? 'focus' : when === 'diff' ? { added: 'new', removed: 'rem', changed: 'chg', same: 'same' }[n.state] : when === 'before' ? 'same' : n.change === 'added' ? 'new' : n.change ? 'chg' : 'same';
-    const x = io(n.sig), role = ROLE(n);
-    const label = tech ? `${ML(n.name)}<br/><span class='dcode'>${ML(n.file)}:${n.line}</span>${n.sig ? `<br/><span class='dcode'>${ML(clip(n.sig.replace(/@\w+\((?:[^()]|\([^()]*\))*\)\s*/g, '').replace(/</g, '‹').replace(/>/g, '›'), 12))}</span>` : ''}`
+    const sig = when === 'before' ? n.sigBefore : n.sig, x = io(sig), role = ROLE(n);
+    const label = tech ? `${ML(n.name)}<br/><span class='dcode'>${ML(n.file)}:${n.line}</span>${sig ? `<br/><span class='dcode'>${ML(clip(sig.replace(/@\w+\((?:[^()]|\([^()]*\))*\)\s*/g, ''), 12))}</span>` : ''}`
       : `${ML(title(n))}${role ? `<br/><span class='dcode'>${role}</span>` : ''}${say1(n) ? `<br/><span class='dsay'>${ML(say1(n))}</span>` : ''}${x && (x.gets.length || x.gives) ? `<br/><span class='dcode'>${ML([x.gets.length ? 'gets ' + x.gets.join(', ') : '', x.gives ? 'gives ' + x.gives : ''].filter(Boolean).join(' → '))}</span>` : ''}`;
     put(n.service, `${k}["${label}"]:::${cls}`); clicks[k] = n.id;
     // what it touches, then or now: in diff mode a read or route only one side has is added or removed
@@ -1295,15 +1323,19 @@ async function drawSystem() {
   for (const [a, b, st] of g.edges) if (shown.has(a) && shown.has(b) && show(st)) link(`${nid(a)} --> ${nid(b)}`, st);
   // the service boxes go first (links only count after them, so linkStyle numbers stay right); a service the change touches is outlined
   // each service a tinted frame in its own colour; its label says how much of it the change touches. Untouched services the change only uses: dashed
-  if (grouped) lines.splice(1, 0, ...svcList.flatMap(s => { const n = shownN.filter(x => x.service === s && x.state !== 'same').length, h = svcHue(s);
+  if (grouped) lines.splice(1, 0, ...svcList.flatMap(s => { const n = when === 'before' ? 0 : shownN.filter(x => x.service === s && x.state !== 'same').length, h = svcHue(s);
     return [`subgraph ${svcId(s)}["${ML((tech ? s : svcName(s)).toUpperCase())}  ·  ${n ? `${n} changed` : 'used'}"]`, 'direction TB', ...inSvc.get(s), 'end',
       `style ${svcId(s)} fill:${h}12,stroke:${h}${n ? 'cc' : '66'},stroke-width:${n ? 1.5 : 1}px${n ? '' : ',stroke-dasharray:5 4'},color:${h}`]; }));
 
   links.forEach((st, k) => { if (st === 'removed') lines.push(`linkStyle ${k} stroke:#f85149,stroke-width:2px,stroke-dasharray:6 4`); if (st === 'added') lines.push(`linkStyle ${k} stroke:#3fb950,stroke-width:2.5px`); });
   const src = lines.join('\n') + DEFS + '\nclassDef focus fill:#3a2a10,stroke:#f0b429,stroke-width:3px,color:#fff4dc';
-  try { const { svg } = await mermaid.render('sy' + (++mmId), src); el.innerHTML = svg; }
-  catch (e) { el.innerHTML = `<pre class="err">${esc(e.message)}</pre>`; return; }
-  const vb = el.querySelector('svg')?.viewBox?.baseVal; if (vb?.width) el.querySelector('svg').style.minWidth = Math.round(Math.min(vb.width * 0.8, Math.max(el.clientWidth, vb.width * 0.45))) + 'px';
+  let svg;
+  try { ({ svg } = await mermaid.render('sy' + (++mmId), src)); } catch (e) { svg = `<pre class="err">${esc(e.message)}</pre>`; }
+  if (mine !== S.sysSeq || !$('#sys')) return;
+  el = $('#sys'); tool = $('#systool'); // the page may have been redrawn meanwhile
+  el.innerHTML = svg;
+  // never shrink the text below ~70%: a big map scrolls instead
+  const vb = el.querySelector('svg')?.viewBox?.baseVal; if (vb?.width) el.querySelector('svg').style.minWidth = Math.round(Math.min(vb.width, Math.max(el.clientWidth, vb.width * 0.72))) + 'px';
   el.querySelectorAll('g.node').forEach(n => {
     const m = /flowchart-(s\d+)-\d+$/.exec(n.id), id = m && clicks[m[1]];
     if (!id) return;
@@ -1341,3 +1373,6 @@ setInterval(() => {
     if (w) api('/api/prs', { wt: w.path }, { quiet: true }).then(r => { S.prs[repo] = r; renderSide(); }).catch(() => {});
   }
 }, 5 * 60_000);
+
+// the map is sized to its pane when drawn: redraw it when the window changes size
+addEventListener('resize', () => { clearTimeout(S.sysRz); S.sysRz = setTimeout(() => { if ($('.fp.show-sys #sys svg')) drawSystem(); }, 250); });
