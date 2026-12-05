@@ -32,7 +32,8 @@ const P = () => ({ wt: S.wt, base: S.base });
 
 const monacoReady = new Promise(res => {
   // workers need absolute URLs (a relative one fails to parse inside the worker)
-  self.MonacoEnvironment = { getWorkerUrl: () => 'data:text/javascript;charset=utf-8,' + encodeURIComponent(`self.MonacoEnvironment={baseUrl:'${location.origin}/'};importScripts('${location.origin}/vs/base/worker/workerMain.js');`) };
+  // same origin, so a plain URL works (a data: worker has no origin and the browser refuses its script loads: no diff highlights)
+  self.MonacoEnvironment = { getWorkerUrl: () => '/vs/base/worker/workerMain.js' };
   require.config({ paths: { vs: location.origin + '/vs' } });
   require(['vs/editor/editor.main'], () => { monaco.editor.setTheme('vs-dark'); res(monaco); });
 });
@@ -71,7 +72,7 @@ async function loadReview(quiet) {
     const asked = S.wt + '|' + S.base;
     const r = await api('/api/review', P(), quiet ? { quiet } : undefined);
     if (asked !== S.wt + '|' + S.base) return; // you picked another branch meanwhile: this answer is stale
-    if (S.review?.sig !== r.sig) { S.files.clear(); PSEUDO.clear(); if (S.sig) S.lastSigChange = Date.now(); } // words are by row: another branch or diff has other rows
+    if (S.review?.sig !== r.sig) { S.files.clear(); PSEUDO.clear(); psGen++; if (S.sig) S.lastSigChange = Date.now(); } // words are by row: another branch or diff has other rows
     S.review = r; S.sig = r.sig; S.cv = r.claude.version;
     if (S.reviewPrompt === undefined) { S.reviewPrompt = ''; api('/api/review-prompt', P()).then(j => { S.reviewPrompt = j.prompt; }).catch(() => {}); }
     if (S.wts.length) renderSide(); // the open change's triage line counts from the loaded review
@@ -135,7 +136,7 @@ async function openPR(wt, n, el) {
   if (el) el.classList.add('loading');
   try { await api('/api/pr/open?' + new URLSearchParams({ wt, n }), {}, { method: 'POST' }); }
   catch (e) { if (el) el.classList.remove('loading'); return alert('Could not fetch the pull request: ' + e.message); }
-  S.wt = wt; S.pr = { wt, n }; store.set('pr', S.pr); store.set('wt', wt);
+  endChat(); S.wt = wt; S.pr = { wt, n }; store.set('pr', S.pr); store.set('wt', wt);
   S.review = null; S.sig = null; S.lastSigChange = 0; renderSide(); go('#/'); loadReview();
 }
 // one line per agent's change, so you can pick what to review first without opening each: problems, missing tests or notes, files another agent also edits
@@ -255,7 +256,7 @@ const go = h => { location.hash = h; };
 // the branch lives in the URL (?wt=…#/route), so Back/Forward move between branches and a link names its branch
 const wtUrl = (wt, h = '#/') => '?wt=' + encodeURIComponent(wt) + h;
 function switchWt(wt, push) {
-  S.pr = null; store.set('pr', null); S.wt = wt; store.set('wt', wt);
+  endChat(); S.pr = null; store.set('pr', null); S.wt = wt; store.set('wt', wt);
   S.review = null; S.sig = null; S.lastSigChange = 0; S.filter = ''; gotoHits = []; if ($('#gotoin')) $('#gotoin').value = '';
   $('#view').innerHTML = '<div class="empty">Loading…</div>';
   if (push) history.pushState(null, '', wtUrl(wt));
@@ -692,10 +693,10 @@ async function renderFiles(path) {
   if (mine !== S.fileSeq) return;
   body.innerHTML = `<div class="box">${parts.join('')}</div>`;
   // same file again (a fold, a live refresh): stay where you were
-  const again = S.lastFile === path && keepPane;
+  const again = S.lastFile === path && S.lastLine === line && keepPane != null;
   if (again) $('.fpane').scrollTop = keepPane;
   if (keepList) $('.flist').scrollTop = keepList;
-  S.lastFile = path;
+  S.lastFile = path; S.lastLine = line;
   const el = line && [...body.querySelectorAll('.ln')].find(el => el.children[1].textContent === String(line));
   if (el) { if (!again) el.scrollIntoView({ block: 'center' }); el.classList.add('jumped'); } // a live refresh keeps your scroll, not the jump
 }
@@ -872,7 +873,7 @@ function staticRisks(facts) {
 // when you rest on a branch in the sidebar, and when it opens. Code mode: hover a line and its words pop up above it.
 // Words mode: every line reads in words; hover one and its real code pops up ----------
 const PSEUDO = new Map(); // path:rowIndex -> pseudo-code
-let psBusy = 0; const psWait = [];
+let psBusy = 0, psGen = 0; const psWait = []; // psGen: bumped when the words are cleared (other branch or diff)
 S.words = store.get('words', false);
 document.body.classList.toggle('words', S.words);
 async function loadPseudo(code) {
@@ -886,8 +887,11 @@ async function loadPseudo(code) {
   if (psBusy >= 2) await new Promise(r => psWait.push(r)); else psBusy++;
   // gone from the screen while it waited (other step, branch, file): give the turn to the next one
   if (!code.isConnected) { const next = psWait.shift(); if (next) next(); else psBusy--; return; }
+  const gen = psGen, wt = S.wt;
   try {
     const { lines } = await api('/api/lines?' + new URLSearchParams(P()), {}, { method: 'POST', body: JSON.stringify({ path, from: Math.min(...is), to: Math.max(...is), pseudo: true }), quiet: true }).finally(() => { const next = psWait.shift(); if (next) next(); else psBusy--; });
+    // the branch or diff changed while Claude worked: these rows are someone else's now, drop the answer
+    if (gen !== psGen || wt !== S.wt) { delete code.dataset.ps; code.classList.remove('psload'); return; }
     for (const [i, t] of Object.entries(lines)) PSEUDO.set(path + ':' + i, t);
     code.dataset.ps = 'done';
   } catch (e) { code.dataset.ps = 'error'; code.title = 'Pseudo-code failed: ' + e.message; }
@@ -987,6 +991,8 @@ function openChat(context, anchor) {
   renderChat();
   $('#chatin').focus();
 }
+// another branch or PR: the chat was about the old code and runs in the old folder, so it ends
+function endChat() { if (S.chat) { closeChat(); S.chat = null; } }
 function closeChat() { $('#chat')?.classList.remove('on'); clearPick(); }
 // small markdown: code blocks, inline code, path:line links, paragraphs, lists
 function md(t) {

@@ -78,6 +78,9 @@ export async function resolveBase(wt: string, spec: string): Promise<Base> {
     return { from: await rev(a || 'HEAD'), to: await rev(b || 'HEAD'), label: spec };
   }
   let ref = spec;
+  // a typo in "Compare to" must say so, not compare against nothing (every file "added")
+  if (ref && !(await tryGit(wt, ['rev-parse', '--verify', '-q', '--end-of-options', ref + '^{commit}'])).trim())
+    throw Object.assign(new Error(`unknown branch or commit "${ref}" (Compare to)`), { code: 400 });
   if (!ref) {
     for (const c of ['main', 'master', 'origin/main', 'origin/master']) {
       if ((await tryGit(wt, ['rev-parse', '--verify', '-q', c])).trim()) { ref = c; break; }

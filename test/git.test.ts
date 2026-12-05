@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { collectDiff } from '../src/git.ts';
+import { collectDiff, resolveBase } from '../src/git.ts';
 
 test('moves are one file, binaries get their real status', async () => {
   const d = mkdtempSync(join(tmpdir(), 'dm-git-'));
@@ -28,4 +28,12 @@ test('moves are one file, binaries get their real status', async () => {
   assert.deepEqual([a.status, a.from, a.rows!.length, a.rows!.every(r => r.t === ' ')], ['R', 'src/a.ts', 30, true]);
   assert.deepEqual([b.status, b.from, b.add, b.del], ['R', 'src/b.ts', 1, 1]);
   assert.deepEqual([files.get('logo.png')!.status, files.get('logo.png')!.binary], ['A', true]);
+});
+
+test('a typo in Compare to is an error, not "every file added"', async () => {
+  const d = mkdtempSync(join(tmpdir(), 'dm-git-'));
+  const g = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.example', ...a], { cwd: d });
+  g('init', '-q'); writeFileSync(join(d, 'a.ts'), 'x\n'); g('add', '.'); g('commit', '-qm', 'base');
+  await assert.rejects(resolveBase(d, 'nosuchref'), /unknown branch or commit "nosuchref"/);
+  assert.equal((await resolveBase(d, 'HEAD')).label, 'uncommitted changes');
 });

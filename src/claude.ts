@@ -176,7 +176,10 @@ export function explainLines(path: string, rows: { t: string; s: string }[], pse
 }
 async function explainNow(path: string, rows: { t: string; s: string }[], pseudo: boolean, first = false): Promise<Record<number, string>> {
   cache.lines ??= {};
-  const key = (i: number) => sha((pseudo ? 'pseudo\n' : '') + path + '\n' + rows[i].t + rows[i].s.trim());
+  // the line plus the 2 real lines before it: "return y * 2;" means something else in each function
+  // ponytail: a line at the very top of a slice has less context, so it can miss the cache once; fine
+  const near = (i: number) => { const out: string[] = []; for (let j = i - 1; j >= 0 && out.length < 2; j--) if (rows[j].t !== '-' && !trivial(rows[j].s)) out.push(rows[j].s.trim()); return out.join('\n'); };
+  const key = (i: number) => sha((pseudo ? 'pseudo\n' : '') + path + '\n' + rows[i].t + rows[i].s.trim() + '\n' + near(i));
   // pseudo-code: every line you can hover (unchanged ones too); English: only the changed ones
   const want = rows.map((_r, i) => i).filter(i => (pseudo || rows[i].t !== ' ') && !trivial(rows[i].s));
   const todo = want.filter(i => !cache.lines![key(i)]);
