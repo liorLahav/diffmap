@@ -382,7 +382,6 @@ function diagramSrc(r) {
     if (!ids.size) return null;
   }
   if (d && !changeColours(d)) links.length = 0; // all new: plain arrows
-  lines.push(...styles);
   links.forEach((st, k) => { if (st === 'removed') lines.push(`linkStyle ${k} stroke:#f85149,stroke-width:2px`); if (st === 'new') lines.push(`linkStyle ${k} stroke:#3fb950,stroke-width:2.5px`); });
   return { src: lines.join('\n') + DEFS, clicks };
 }
@@ -1416,6 +1415,7 @@ async function drawSystem() {
     return [`subgraph ${svcId(s)}["${ML((tech ? s : svcName(s)).toUpperCase())}  ·  ${n ? `${n} changed` : 'used'}"]`, 'direction TB', ...inSvc.get(s), 'end',
       `style ${svcId(s)} fill:${h}12,stroke:${h}${n ? 'cc' : '66'},stroke-width:${n ? 1.5 : 1}px${n ? '' : ',stroke-dasharray:5 4'},color:${h}`]; }));
 
+  lines.push(...styles); // the folded parts' colours
   links.forEach((st, k) => { if (st === 'removed') lines.push(`linkStyle ${k} stroke:#f85149,stroke-width:2px,stroke-dasharray:6 4`); if (st === 'added') lines.push(`linkStyle ${k} stroke:#3fb950,stroke-width:2.5px`); });
   const src = lines.join('\n') + DEFS + '\nclassDef focus fill:#3a2a10,stroke:#f0b429,stroke-width:3px,color:#fff4dc';
   let svg;
