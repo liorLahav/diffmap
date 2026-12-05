@@ -6,6 +6,8 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { exec } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { Worker } from 'node:worker_threads';
+import type { NavAsk } from './nav.worker.ts';
 import { scanWorktrees, resolveBase, signature, collectDiff, listSource, blobs, NOISE, git, tryGit } from './git.ts';
 import type { Worktree, DiffFile } from './git.ts';
 import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, layerOf, isCode, isTest } from './analyze.ts';
@@ -341,6 +343,36 @@ function fileView(r: Review, wt: string, path: string, known = false) {
   return { path, lang, rows, ...sk, effects, lint, shorts: text.length > 400_000 ? [] : shortenings(path, text), status: d?.status ?? 'same', loaded: !!rows.length || !d };
 }
 
+// ---- go to definition / find usages: TypeScript's language service, in a worker thread (nav.worker.ts) ----
+let navWorker: Worker | undefined, navId = 0;
+const navWait = new Map<number, (v: Record<string, unknown>) => void>();
+const navSent = new Map<string, string>(); // worktree -> the review sig the worker has its files for
+function navAsk(a: Omit<NavAsk, 'id'>): Promise<Record<string, unknown>> {
+  if (!navWorker) {
+    navWorker = new Worker(new URL('./nav.worker.ts', import.meta.url));
+    navWorker.on('message', (m: { id: number }) => { navWait.get(m.id)?.(m); navWait.delete(m.id); });
+    // a crash (out of memory on a huge repo): answer every waiting click, start a fresh worker next time
+    navWorker.on('error', e => { for (const f of navWait.values()) f({ error: 'Go to definition stopped: ' + e.message }); navWait.clear(); navSent.clear(); navWorker = undefined; });
+    navWorker.unref();
+  }
+  const id = ++navId;
+  return new Promise(res => {
+    const timer = setTimeout(() => { navWait.delete(id); res({ error: 'TypeScript is still reading this repo. Try again in a moment.' }); }, 90_000);
+    navWait.set(id, v => { clearTimeout(timer); res(v); });
+    navWorker!.postMessage({ ...a, id });
+  });
+}
+const NAV_FILE = /\.(m|c)?[jt]sx?$/;
+function navFiles(r: Review, wt: string): Pick<NavAsk, 'roots' | 'over'> {
+  if (navSent.get(wt) === r.sig) return {};
+  navSent.set(wt, r.sig);
+  const roots = [...new Set([...r.files.keys(), ...r.diff.keys()])].filter(p => NAV_FILE.test(p) && r.diff.get(p)?.status !== 'D');
+  // a PR or a past commit is not what is on the disk: its changed files go to the worker as text
+  const over: Record<string, string> = {};
+  if (!r.local) for (const d of r.diff.values()) if (d.rows && d.status !== 'D' && NAV_FILE.test(d.path)) over[d.path] = newText(d.rows);
+  return { roots, over };
+}
+
 // ---- http ----
 const send = (res: ServerResponse, code: number, body: unknown, type = 'application/json') => {
   res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store' });
@@ -510,6 +542,12 @@ createServer(async (req, res) => {
       const rank = (u: Unit) => (cls && u.name === `${cls}.${name}` ? 0 : cls && owner(u).includes(of.toLowerCase()) ? 1 : spec && u.file.replace(/\.[jt]sx?$/, '').endsWith(spec) ? 2 : u.file === from && !cls ? 2 : 3);
       const u = all.sort((a, b) => rank(a) - rank(b))[0];
       return send(res, 200, u ? { id: u.id, file: u.file, line: u.at ?? u.start } : { error: `No definition of ${name} found in this repo.` });
+    }
+    if (url.pathname === '/api/nav') {
+      // a click on a name in the code: what it is (op=def) or everywhere it is used (op=refs)
+      const file = q.get('path') ?? '', op = q.get('op') === 'refs' ? 'refs' : 'def';
+      if (!NAV_FILE.test(file)) return send(res, 200, { error: 'Go to definition works in TypeScript and JavaScript files.' });
+      return send(res, 200, await navAsk({ op, wt, sig: r.sig, ...navFiles(r, wt), file, line: Number(q.get('line')) || 0, name: q.get('name') ?? '', before: q.get('before') ?? '' }));
     }
     if (url.pathname === '/api/lines' && req.method === 'POST') {
       // English for each changed line in rows [from, to] of a file

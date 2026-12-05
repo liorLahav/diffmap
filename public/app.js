@@ -583,7 +583,7 @@ async function renderStep(cur, flat) {
     <div class="usum">${sayMark(u)}${esc(say(u))}</div>
     ${from.length || to.length ? `<div class="nbrs">${from.length ? `<span class="muted">Called by</span> ${from.slice(0, 4).map(x => link(x.id)).join(', ')}` : ''}${from.length && to.length ? ' <span class="arr">·</span> ' : ''}${to.length ? `<span class="muted">Calls</span> ${to.slice(0, 5).map(link).join(', ')}` : ''}</div>` : ''}
     ${fileBar(u.file, u.at ?? u.start)}<div id="stepcode"><div class="muted">Loading code…</div></div>
-    <div class="muted codehint">${wordsSwitch()}<span>Hover a line to see it in words; W shows all of it in words. Ctrl+click a name to go to it.</span></div>
+    <div class="muted codehint">${wordsSwitch()}<span>Click a name to see what it is and where it is used; Ctrl+click to go to it. Hover a line to see it in words; W shows all of it in words.</span></div>
     ${risks.length ? `<div class="risks"><b>What can break it</b><ul>${risks.map(([x, src]) => `<li>${srcTag(src)} ${esc(x)}</li>`).join('')}</ul></div>` : ''}
     ${cur.si === 0 && p.f?.ai ? `<details class="more pathmore"><summary>What this whole path does</summary><div class="pathsum">${esc(p.f.ai)}</div></details>` : ''}${nav}`;
   const fd = await fileData(u.file).catch(() => null), range = fd?.unitRows[u.id];
@@ -1100,23 +1100,119 @@ function note(text) {
   const n = Object.assign(document.createElement('div'), { className: 'toast', textContent: text });
   document.body.append(n); setTimeout(() => n.remove(), 2500);
 }
-document.addEventListener('click', async e => {
-  const src = (e.ctrlKey || e.metaKey) && e.target.closest?.('.code .ln[data-i]')?.querySelector('.src');
-  if (!src) return;
-  e.preventDefault(); e.stopImmediatePropagation();
-  setCtrl(true); // pseudo-code may cover the line: put the real code back before reading the word under the cursor
+// ---------- explore the code like VS Code: click a name to see what it is (a field, a type, a function: TypeScript finds it),
+// click names inside that to go deeper (◂ goes back), "used in" lists every use. Ctrl+click goes straight to it ----------
+const KEYWORDS = new Set('abstract as async await break case catch class const constructor continue debugger declare default delete do else enum export extends false finally for from function get if implements import in instanceof interface is keyof let module namespace new null of private protected public readonly return set static super switch this throw true try type typeof undefined var void while with yield any boolean number string object symbol never unknown bigint'.split(' '));
+// the name under the pointer, and where it is: file, line in the current code, the text before it on the line
+function nameAt(e) {
+  const ln = e.target.closest?.('.code .ln'), src = ln?.querySelector('.src');
+  if (!src || e.target.closest('.linttag,.fxtag,.no,button,a')) return null;
   const c = document.caretRangeFromPoint(e.clientX, e.clientY);
-  if (!c || !src.contains(c.startContainer)) return;
+  if (!c || !src.contains(c.startContainer)) return null;
   const pre = document.createRange(); pre.setStart(src, 0); pre.setEnd(c.startContainer, c.startOffset);
   const s = src.textContent, i = pre.toString().length, head = /[\w$]*$/.exec(s.slice(0, i))[0];
   const name = head + /^[\w$]*/.exec(s.slice(i))[0];
-  if (!/^[A-Za-z_$][\w$]*$/.test(name)) return;
-  const of = /([\w$]+)\s*\??\.\s*$/.exec(s.slice(0, i - head.length))?.[1] ?? ''; // usersService in usersService.update
-  const d = await api('/api/def', { ...P(), name, of, from: src.closest('.code').dataset.path });
+  if (!/^[A-Za-z_$][\w$]*$/.test(name)) return null;
+  const nos = ln.querySelectorAll('.no');
+  return { name, ln, before: s.slice(0, i - head.length), line: +(nos[1]?.textContent || 0), path: src.closest('.code').dataset.path,
+    of: /([\w$]+)\s*\??\.\s*$/.exec(s.slice(0, i - head.length))?.[1] ?? '' }; // usersService in usersService.update, for the old lookup
+}
+// its step in the Flow, when the definition is inside one
+const stepAt = (file, line) => $('#stepv') && flatSteps().find(st => { const u = U(st.id); return u?.file === file && line >= u.start && line <= (u.end ?? u.start); });
+document.addEventListener('click', async e => {
+  const jump = e.ctrlKey || e.metaKey;
+  if (!jump && (S.words || !getSelection().isCollapsed)) return; // Words mode shows words, not names; a drag picks lines for Claude
+  if (jump && e.target.closest?.('.code .ln')) { e.preventDefault(); e.stopImmediatePropagation(); setCtrl(true); } // pseudo-code may cover the line: put the real code back first
+  const at = nameAt(e);
+  if (!at || (!jump && KEYWORDS.has(at.name))) return;
+  e.stopImmediatePropagation(); // this click is about the name: the click-outside closer must not close the window it opens
+  const inPeek = !!e.target.closest('#peek');
+  if (!jump) return peek(at, inPeek ? null : e);
+  const d = await navDef(at);
   if (d.error) return note(d.error);
-  const x = $('#stepv') && flatSteps().find(st => st.id === d.id);
+  closePeek();
+  if (d.lib) return note(`${d.name} comes from ${d.file}: ${d.sig}`);
+  const x = stepAt(d.file, d.line);
   x ? selectStep(`${x.pi}.${x.si}`) : goFile(d.file, d.line);
 }, true);
+// TypeScript's answer; for other languages (or a removed line) the old match by name over the parsed repo
+async function navDef(at) {
+  if (at.line && /\.(m|c)?[jt]sx?$/.test(at.path)) {
+    const d = await api('/api/nav', { ...P(), op: 'def', path: at.path, line: at.line, name: at.name, before: at.before.slice(-80) }, { quiet: true }).catch(err => ({ error: err.message }));
+    if (!d.error || !d.error.startsWith('TypeScript cannot')) return d;
+  }
+  const d = await api('/api/def', { ...P(), name: at.name, of: at.of, from: at.path }, { quiet: true }).catch(err => ({ error: err.message }));
+  if (d.error) return d;
+  const fd = await fileData(d.file).catch(() => null), rows = fd?.rows.filter(r => r.t !== '-') ?? [];
+  const range = fd?.unitRows?.[d.id], from = range ? fd.rows[range[0]].n ?? d.line : Math.max(1, d.line - 6), to = range ? fd.rows[range[1]].n ?? d.line : d.line + 6;
+  return { file: d.file, line: d.line, from, to: Math.min(to, from + 59), cut: to > from + 59, name: at.name, kind: '', sig: '', code: rows.filter(r => r.n >= from && r.n <= Math.min(to, from + 59)).map(r => r.s), guess: true };
+}
+// the window: a stack of what you looked at, so ◂ goes back
+const PEEK = [];
+const KIND_SAYS = { property: 'field', method: 'method', function: 'function', class: 'class', interface: 'type', type: 'type', enum: 'enum', parameter: 'parameter', const: 'constant', let: 'variable', var: 'variable', 'local var': 'variable', alias: 'import', module: 'module', getter: 'getter', setter: 'setter', constructor: 'constructor' };
+async function peek(at, ev) {
+  if (ev) PEEK.length = 0; // a click in the page starts a new trail; a click inside the window goes deeper
+  const item = { at, d: null, refs: null };
+  PEEK.push(item);
+  showPeek(ev);
+  item.d = await navDef(at);
+  // clicked a function's (or field's) own name where it is written: what you want then is where it is used
+  if (item.d.self && !item.d.error && !at.noSelf) { item.refs = 'loading'; item.refsFirst = true; }
+  if (PEEK[PEEK.length - 1] === item) showPeek(null);
+  if (item.refs === 'loading') loadRefs(item);
+}
+async function loadRefs(item) {
+  item.refs = 'loading'; if (PEEK[PEEK.length - 1] === item) showPeek(null);
+  const a = item.at;
+  item.refs = await api('/api/nav', { ...P(), op: 'refs', path: a.path, line: a.line, name: a.name, before: a.before.slice(-80) }, { quiet: true }).catch(err => ({ error: err.message }));
+  if (PEEK[PEEK.length - 1] === item) showPeek(null);
+}
+function refsHtml(r, name) {
+  if (r === 'loading') return '<div class="muted peekload">Finding where it is used…</div>';
+  if (r.error) return `<div class="muted peekload">${esc(r.error)}</div>`;
+  const uses = r.refs.filter(x => !x.def);
+  if (!uses.length) return `<div class="muted peekload">${esc(name)} is not used anywhere else in this repo.</div>`;
+  const byFile = new Map(); for (const x of uses) (byFile.get(x.file) ?? byFile.set(x.file, []).get(x.file)).push(x);
+  return `<div class="peekrefs"><b>Used in ${uses.length} place${uses.length === 1 ? '' : 's'}</b>${[...byFile].map(([f, xs]) => `<div class="prfile">${fileBar(f, xs[0].line)}${xs.map(x => {
+    const st = stepAt(x.file, x.line);
+    return `<a class="prline" ${st ? `data-step="${st.pi}.${st.si}"` : `data-file="${esc(x.file)}" data-line="${x.line}"`} data-peekclose><span class="no">${x.line}</span>${x.write ? '<span class="st">sets it</span> ' : ''}<code>${esc(x.text)}</code></a>`; }).join('')}</div>`).join('')}</div>`;
+}
+async function showPeek(ev) {
+  const item = PEEK[PEEK.length - 1], { at, d } = item;
+  let p = $('#peek');
+  if (!p) { p = Object.assign(document.createElement('div'), { id: 'peek' }); document.body.append(p); }
+  if (ev) { // under the word you clicked, or above it near the bottom of the window
+    const w = Math.min(780, innerWidth - 32), x = Math.max(16, Math.min(ev.clientX - 40, innerWidth - w - 16)), below = ev.clientY < innerHeight * 0.55;
+    Object.assign(p.style, { left: x + 'px', width: w + 'px', top: below ? ev.clientY + 16 + 'px' : '', bottom: below ? '' : innerHeight - ev.clientY + 16 + 'px' });
+  }
+  p.hidden = false;
+  const back = PEEK.length > 1 ? `<a data-peekback title="Back to ${esc(PEEK[PEEK.length - 2].at.name)}">◂</a>` : '';
+  if (!d || d.error) { p.innerHTML = `<div class="peekh">${back}<b>${esc(at.name)}</b><span class="spacer"></span><a data-peekclose title="Close (Esc)">✕</a></div><div class="muted peekload">${d ? esc(d.error) : 'Looking it up…'}</div>`; return; }
+  const st = !d.lib && stepAt(d.file, d.line);
+  const head = `<div class="peekh">${back}<b>${esc(d.name)}</b><span class="st">${esc(KIND_SAYS[d.kind] ?? d.kind ?? '')}</span>${d.container ? `<span class="muted">in ${esc(d.container)}</span>` : ''}
+    <span class="spacer"></span>${d.lib ? '' : `<a data-peekrefs title="Every place that uses it">used in…</a>`}${st ? `<a data-step="${st.pi}.${st.si}" data-peekclose>its step →</a>` : ''}${d.lib ? '' : `<a data-file="${esc(d.file)}" data-line="${d.line}" data-peekclose>open file →</a>`}<a data-peekclose title="Close (Esc)">✕</a></div>
+    ${d.sig ? `<div class="peeksig"><code>${esc(shortSig(d.sig))}</code>${d.type ? ` <a data-peektype title="Where its type is written">its type: ${esc(d.type.name)} →</a>` : ''}</div>` : ''}
+    ${d.doc ? `<div class="peekdoc">${esc(d.doc)}</div>` : ''}${d.guess ? '<div class="muted peekdoc">Found by name (no TypeScript here): it may be another thing with the same name.</div>' : ''}`;
+  const refs = item.refs ? refsHtml(item.refs, d.name) : '';
+  // its code, numbered like the file; the line it is on is marked. Words loading is off here: the window is for reading names
+  const rows = (d.code ?? []).map((s, k) => ({ t: ' ', o: d.from + k, n: d.from + k, s }));
+  const code = rows.length ? fileBar(d.file, d.line) + await codeHtml(rows, /\.(m|c)?[jt]sx?$/.test(d.file) ? 'typescript' : 'plaintext', {}, [], d.lib ? '' : d.file) + (d.cut ? '<div class="muted peekmore">… open the file for the rest</div>' : '') : '';
+  if (PEEK[PEEK.length - 1] !== item || p.hidden) return;
+  p.innerHTML = head + (item.refsFirst ? refs + code : code + refs);
+  p.querySelectorAll('.code').forEach(c => { c.dataset.ps = 'off'; c.querySelectorAll('.ln').forEach(l => l.querySelectorAll('.no')[1]?.textContent == d.line && l.classList.add('peekat')); });
+}
+// a function's full type can spell out its whole return object: one line, cut short (its code is right below)
+const shortSig = s => { const t = s.replace(/\s+/g, ' '); return t.length > 180 ? t.slice(0, 177) + '…' : t; };
+function closePeek() { const p = $('#peek'); if (p) p.hidden = true; PEEK.length = 0; }
+document.addEventListener('click', e => {
+  const p = $('#peek'); if (!p || p.hidden) return;
+  if (e.target.closest('[data-peekback]')) { PEEK.pop(); return showPeek(null); }
+  const item = PEEK[PEEK.length - 1];
+  if (e.target.closest('[data-peekrefs]')) return item.refs && item.refs !== 'loading' && !item.refs.error ? (item.refs = null, showPeek(null)) : loadRefs(item);
+  if (e.target.closest('[data-peektype]')) { const t = item.d.type; return peek({ name: t.name, path: t.file, line: t.line, before: '', of: '', noSelf: true }, null); }
+  if (e.target.closest('[data-peekclose]') || !p.contains(e.target)) closePeek(); // "open file" / "its step" still run their own click
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#peek') && !$('#peek').hidden) { closePeek(); e.stopImmediatePropagation(); } }, true);
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
