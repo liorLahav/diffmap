@@ -792,10 +792,26 @@ const isIgnored = (f, ign = ignored()) => ign.has(fkey(f)) || ign.has(rkey(f));
 function ignore(k) { const s = ignoredOnly(); s.add(k); store.set('ign:' + S.wt, [...s]); route(true); }
 function hide(k) { HIDDEN.keys.add(k); route(true); }
 function unhide() { HIDDEN.keys.clear(); route(true); }
+// Copy: a problem as one line of text, ready to paste to an agent or a ticket
+const findingText = f => `${f.path}:${f.line} ${f.rule.replace(/^(risk|you): /, '')} (${CLAUDE_TOOLS.has(f.tool) ? `Claude, ${f.severity ?? 'medium'}` : f.tool}): ${f.message}`;
+async function copyText(text, btn) {
+  try { await navigator.clipboard.writeText(text); }
+  catch { const t = document.createElement('textarea'); t.value = text; document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); }
+  if (btn) { const was = btn.textContent; btn.textContent = 'Copied ✓'; setTimeout(() => { btn.textContent = was; }, 1500); }
+}
+// every problem To do shows (not the hidden or ignored ones), worst first, and the deleted tests
+function allProblemsText() {
+  const r = S.review, { all } = todoItems(r), SEV = { high: 0, medium: 1, low: 2 };
+  const claude = all.filter(f => CLAUDE_TOOLS.has(f.tool)).sort((a, b) => Number(minor(a)) - Number(minor(b)) || (SEV[a.severity ?? 'medium'] - SEV[b.severity ?? 'medium']));
+  const stat = all.filter(f => !CLAUDE_TOOLS.has(f.tool));
+  const part = (title, fs) => fs.length ? `${title} (${fs.length}):\n${fs.map(f => '- ' + findingText(f)).join('\n')}` : '';
+  const gone = goneTests(r).map(f => `- ${f.path} (deleted, -${f.del} lines)`);
+  return [part('Claude checks', claude), part('Static checks', stat), gone.length ? `Tests removed (${gone.length}):\n${gone.join('\n')}` : ''].filter(Boolean).join('\n\n');
+}
 // Fix: Claude works out the change and shows it; nothing is written until you press Apply
 function fixBtn(f) {
   const i = FIXES.push(f) - 1;
-  const put = `<button class="ghost fixbtn" data-hide="${i}" title="Put it away while you are on this page. Leave the page and come back, and it shows again.">Hide</button><button class="ghost fixbtn" data-ignore="${i}" title="Never show it on this branch: old code you will not change.">Ignore</button>`;
+  const put = `<button class="ghost fixbtn" data-copy="${i}" title="Copy this problem as text: file:line, rule, message">Copy</button><button class="ghost fixbtn" data-hide="${i}" title="Put it away while you are on this page. Leave the page and come back, and it shows again.">Hide</button><button class="ghost fixbtn" data-ignore="${i}" title="Never show it on this branch: old code you will not change.">Ignore</button>`;
   if (!S.review?.checks?.canFix) return put;
   const st = fixState.get(fkey(f));
   if (st === 'running') return '<span class="fixst">Claude is working out a fix…</span>';
@@ -897,7 +913,7 @@ function renderTodo() {
     : `${st === 'error' ? `<div class="warn">The check failed: ${esc(c.rulesState.error)}</div>` : '<div class="muted">Runs when Claude summarizes the change.</div>'}<button data-rulescheck>Check now</button>`;
   const fx = c.fixing ?? {}, last = fx.running ? `<div class="fixst">Claude is fixing ${fx.running} problem${fx.running > 1 ? 's' : ''}…</div>` : fx.last ? `<div class="fixst">Last fix: ${esc(fx.last)}</div>` : '';
   $('#view').innerHTML = `<div class="todo">
-    <h1>To do${todoCount(r) ? ` <span class="cnt">${todoCount(r)}</span>` : ''}</h1>
+    <h1>To do${todoCount(r) ? ` <span class="cnt">${todoCount(r)}</span>` : ''}${all.length || goneTests(r).length ? ' <button class="ghost fixbtn" data-copyall title="Copy every problem shown here as text (not the hidden or ignored ones)">Copy all</button>' : ''}</h1>
     <p class="muted">Problems in the lines this change added. Old code is not checked. Fix shows you Claude's change before anything is written. Hide puts one away for now; Ignore hides it on this branch for good.${c.canFix ? '' : ' Fix only works on a local folder, not on a PR or a commit range.'}</p>
     ${last}${testsPart}
     <section><h2>Claude checks${rules.filter(f => !minor(f)).length ? ` <span class="cnt">${rules.filter(f => !minor(f)).length}</span>` : ''}</h2>
@@ -1280,7 +1296,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#peek')
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-step],[data-left],[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-hide],[data-unhide],[data-fixapply],[data-fixcancel],[data-ignorerule],[data-unignore],[data-rulescheck],[data-saveprompt],[data-prmine],[data-side],[data-notes],[data-pr],[data-ask-repo],[data-ask],[data-chatnew],[data-chatclose],[data-wt],[data-file],[data-open],[data-mode],[data-fscope],[data-svcfiles],[data-rmroot],[data-delwt],#sumBtn');
+  const t = e.target.closest('[data-step],[data-left],[data-quick],[data-chatdock],.ln[data-i] .no,[data-fix],[data-ignore],[data-hide],[data-copy],[data-copyall],[data-unhide],[data-fixapply],[data-fixcancel],[data-ignorerule],[data-unignore],[data-rulescheck],[data-saveprompt],[data-prmine],[data-side],[data-notes],[data-pr],[data-ask-repo],[data-ask],[data-chatnew],[data-chatclose],[data-wt],[data-file],[data-open],[data-mode],[data-fscope],[data-svcfiles],[data-rmroot],[data-delwt],#sumBtn');
   if (!t) return;
   if (t.dataset.delwt) return deleteWt(t.dataset.delwt);
   if (t.dataset.step) return selectStep(t.dataset.step);
@@ -1290,6 +1306,8 @@ document.addEventListener('click', async e => {
   if (t.classList.contains('no')) return pickLine(t.closest('.ln'), e.shiftKey);
   if (t.dataset.fix) return fixIt(+t.dataset.fix, t);
   if (t.dataset.ignore) return ignore(fkey(FIXES[+t.dataset.ignore]));
+  if (t.dataset.copy) return copyText(findingText(FIXES[+t.dataset.copy]), t);
+  if (t.hasAttribute('data-copyall')) return copyText(allProblemsText(), t);
   if (t.dataset.hide) return hide(fkey(FIXES[+t.dataset.hide]));
   if (t.hasAttribute('data-unhide')) return unhide();
   if (t.dataset.fixapply) return applyFix(+t.dataset.fixapply);
