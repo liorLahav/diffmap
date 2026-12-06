@@ -430,8 +430,58 @@ async function drawDiagram(el, r) {
     // a function the change does not list (a removed one's name may still be found): look it up by name when clicked
     if (code) { n.classList.add('dlink'); n.addEventListener('click', () => openByName(code)); }
   });
+  zoomable(el);
   markDiagram();
 }
+// ---------- zoom for the diagrams (How it works, System): + / − / reset, Ctrl+wheel or a trackpad pinch around the pointer,
+// drag the background to move. The zoom stays while the map is redrawn (opening a part), until you reset it ----------
+S.zoom = {};
+const zoomNow = el => { const sv = el.querySelector('svg'), vb = sv?.viewBox?.baseVal; return S.zoom[el.id] ?? (vb?.width ? sv.getBoundingClientRect().width / vb.width : 1); };
+function zoomable(el) {
+  const sv = el?.querySelector('svg'), vb = sv?.viewBox?.baseVal;
+  if (!sv || !vb?.width) return;
+  el.classList.add('zoomable');
+  el.insertAdjacentHTML('afterbegin', `<div class="zoombar"><button class="ghost" data-zoom="-1" title="Zoom out (Ctrl+wheel)">−</button><button class="ghost zpct" data-zoom="0" title="Back to the normal size"></button><button class="ghost" data-zoom="1" title="Zoom in (Ctrl+wheel)">+</button></div>`);
+  if (S.zoom[el.id]) setZoom(el, S.zoom[el.id]); else el.querySelector('.zpct').textContent = Math.round(zoomNow(el) * 100) + '%';
+  if (el.dataset.zw) return; // the listeners stay on the pane; only its picture is redrawn
+  el.dataset.zw = '1';
+  el.addEventListener('wheel', e => {
+    if (!(e.ctrlKey || e.metaKey) || !el.querySelector('svg')) return; // a plain wheel still scrolls
+    e.preventDefault();
+    setZoom(el, zoomNow(el) * Math.exp(-e.deltaY * 0.0025), { x: e.clientX, y: e.clientY });
+  }, { passive: false });
+  // drag the background to move around (a click on a box still opens it)
+  el.addEventListener('mousedown', e => {
+    if (e.button !== 0 || e.target.closest('g.node, .zoombar, a, button, input') || !el.querySelector('svg')) return;
+    const x0 = e.clientX, y0 = e.clientY, l0 = el.scrollLeft, t0 = el.scrollTop; let moved = false;
+    const move = m => { if (!moved && Math.hypot(m.clientX - x0, m.clientY - y0) < 4) return; moved = true; el.classList.add('panning'); el.scrollLeft = l0 - (m.clientX - x0); el.scrollTop = t0 - (m.clientY - y0); m.preventDefault(); };
+    const up = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', up); el.classList.remove('panning'); if (moved) addEventListener('click', c => c.stopPropagation(), { capture: true, once: true }); };
+    addEventListener('mousemove', move); addEventListener('mouseup', up);
+  });
+}
+function setZoom(el, z, at) {
+  const sv = el.querySelector('svg'), vb = sv?.viewBox?.baseVal;
+  if (!vb?.width) return;
+  z = Math.min(4, Math.max(0.15, z));
+  // keep the point under the pointer (or the middle of the pane) where it is
+  const box = el.getBoundingClientRect(), was = sv.getBoundingClientRect();
+  const ax = at?.x ?? box.left + box.width / 2, ay = at?.y ?? box.top + box.height / 2;
+  const fx = (ax - was.left) / was.width, fy = (ay - was.top) / was.height;
+  S.zoom[el.id] = z;
+  el.classList.add('zoomed');
+  Object.assign(sv.style, { width: vb.width * z + 'px', height: vb.height * z + 'px', maxWidth: 'none', minWidth: '0', maxHeight: 'none' });
+  const now = sv.getBoundingClientRect();
+  el.scrollLeft += now.left + fx * now.width - ax; el.scrollTop += now.top + fy * now.height - ay;
+  const pct = el.querySelector('.zpct'); if (pct) pct.textContent = Math.round(z * 100) + '%';
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-zoom]'), el = b?.closest('.zoomable');
+  if (!el) return;
+  const k = +b.dataset.zoom;
+  if (k) return setZoom(el, zoomNow(el) * (k > 0 ? 1.25 : 0.8));
+  delete S.zoom[el.id]; el.classList.remove('zoomed'); // reset: drawn again at its normal size
+  el.id === 'sys' ? drawSystem() : drawDiagram(el, S.review);
+});
 // a box -> its step below (or its file when it is on no path)
 function openUnit(id) {
   const x = flatSteps().find(s => s.id === id);
@@ -1636,6 +1686,7 @@ async function drawSystem() {
   if (sv && S.sysFit) Object.assign(sv.style, { width: '100%', height: '100%', maxWidth: '100%', minWidth: '0' });
   else if (vb?.width) sv.style.minWidth = Math.round(Math.min(vb.width, Math.max(el.clientWidth, vb.width * 0.72))) + 'px';
   el.classList.toggle('fit', !!S.sysFit);
+  zoomable(el);
   el.querySelectorAll('g.node').forEach(n => {
     const m = /flowchart-(s\d+)-\d+$/.exec(n.id), id = m && clicks[m[1]];
     if (!id) return;
