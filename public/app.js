@@ -960,7 +960,7 @@ function staticRisks(facts) {
 
 
 // ---------- code in words: lines are translated to pseudo-code when you look (server, cached by line text):
-// Words mode translates the code on screen; Code mode translates a block when you rest on one of its lines and its words pop up above it.
+// the file you open is translated by itself; Words mode translates all code on screen; elsewhere in Code mode, a block you rest on.
 // Words mode: every line reads in words; hover one and its real code pops up ----------
 const PSEUDO = new Map(); // path:rowIndex -> pseudo-code
 let psBusy = 0, psGen = 0; const psWait = []; // psGen: bumped when the words are cleared (other branch or diff)
@@ -981,7 +981,17 @@ async function loadPseudo(code) {
   if (!code.isConnected) { const next = psWait.shift(); if (next) next(); else psBusy--; return; }
   const gen = psGen, wt = S.wt;
   try {
-    const { lines } = await api('/api/lines?' + new URLSearchParams(P()), {}, { method: 'POST', body: JSON.stringify({ path, from: Math.min(...is), to: Math.max(...is), pseudo: true }), quiet: true }).finally(() => { const next = psWait.shift(); if (next) next(); else psBusy--; });
+    // the server takes 400 rows a request: a longer block (a whole unchanged file) goes in parts, or its end never got words
+    const lines = {}, lo = Math.min(...is), hi = Math.max(...is);
+    try {
+      for (let from = lo; from <= hi; from += 400) {
+        const got = await api('/api/lines?' + new URLSearchParams(P()), {}, { method: 'POST', body: JSON.stringify({ path, from, to: Math.min(hi, from + 399), pseudo: true }), quiet: true });
+        got.lines ??= {}; Object.assign(lines, got.lines);
+        if (gen !== psGen || !code.isConnected) break;
+        for (const [i, t] of Object.entries(got.lines)) PSEUDO.set(path + ':' + i, t); // show each part as it comes
+        if (from + 400 <= hi) wordsIn(code);
+      }
+    } finally { const next = psWait.shift(); if (next) next(); else psBusy--; }
     // the branch or diff changed while Claude worked: these rows are someone else's now, drop the answer
     if (gen !== psGen || wt !== S.wt) { delete code.dataset.ps; code.classList.remove('psload'); return; }
     for (const [i, t] of Object.entries(lines)) PSEUDO.set(path + ':' + i, t);
@@ -1030,8 +1040,12 @@ function setWords(on) {
 const wordsSwitch = () => `<span class="seg wordsw"><button class="ghost${S.words ? '' : ' on'}" data-words="0" title="Show the code (W)">Code</button><button class="ghost${S.words ? ' on' : ''}" data-words="1" title="Show every line in plain words (W)">Words</button></span>`;
 document.addEventListener('click', e => { const c = !e.ctrlKey && !e.metaKey && e.target.closest('.cut[data-cut]'); if (c) { S.short = false; store.set('short', false); popHide(); return route(true); } const b = e.target.closest('[data-words]'); if (b) setWords(b.dataset.words === '1'); });
 addEventListener('keydown', e => { if ((e.key === 'w' || e.key === 'W') && !e.ctrlKey && !e.metaKey && !e.altKey && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) && !document.activeElement?.isContentEditable) setWords(!S.words); });
-// code on screen gets its words when Words mode is on (Code mode: only a block you hover)
-const wordsOnScreen = () => { if (S.words && S.review?.claude?.enabled !== false) document.querySelectorAll('.code[data-path]:not([data-path=""]):not([data-ps])').forEach(loadPseudo); };
+// which code gets its words by itself: the file you opened (Files), in Code mode too, so hovering a line or pressing W is
+// instant; with Words on, all code on screen. Elsewhere in Code mode (Flow snippets): a block you hover
+const wordsOnScreen = () => {
+  if (S.review?.claude?.enabled === false) return;
+  document.querySelectorAll(`${S.words ? '' : '#fbody '}.code[data-path]:not([data-path=""]):not([data-ps])`).forEach(loadPseudo);
+};
 new MutationObserver(() => { if (S.pick && !S.pick.code.isConnected) clearPick(); wordsOnScreen(); })
   .observe(document.body, { childList: true, subtree: true });
 document.addEventListener('mouseover', e => {
