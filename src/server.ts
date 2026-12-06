@@ -75,7 +75,18 @@ interface Review {
   unitKeys: Map<string, string>; flowKeys: Map<string, string>;
   run: CheckRun; local: boolean; rulesKey?: string; rulesFile?: string; rulesCode?: string; rulesText?: string; diagramKey?: string; diagramCode: string;
 }
+// the reviews in memory: each holds a whole repo's parsed source and its diff (~20 MB on a big repo), so only the branches
+// you opened last are kept; the others are built again when you come back (their parses are still cached, so that is quick).
+// 87 branches kept them all: ~2 GB
 const reviews = new Map<string, Review>();
+const REVIEWS_MAX = 8;
+// what the sidebar needs of a branch you opened, kept after its review is let go: its problem counts
+const opened = new Map<string, { run: CheckRun; deletedTests: number; rulesKey?: string }>();
+function keepReview(key: string, r: Review) {
+  reviews.delete(key); reviews.set(key, r); // most recently used last
+  opened.set(key, { run: r.run, deletedTests: [...r.diff.values()].filter(d => d.status === 'D' && isTest(d.path)).length, rulesKey: r.rulesKey });
+  while (reviews.size > REVIEWS_MAX) reviews.delete(reviews.keys().next().value!);
+}
 // parsed files, keyed by path + content (git blob hash, or a hash of the text): a file that is the same in two branches is parsed once,
 // so 87 worktrees of one repo parse it once, not 87 times. The oldest entries go past PARSED_MAX
 const parsed = new Map<string, FileInfo>();
@@ -150,7 +161,7 @@ async function buildReview(wt: string, baseSpec: string): Promise<Review> {
   const sig = await liveSig(wt, base);
   const key = wt + '|' + baseSpec;
   const prev = reviews.get(key);
-  if (prev?.sig === sig) return prev;
+  if (prev?.sig === sig) { keepReview(key, prev); return prev; }
   // the same diff asked for twice at once (the page and the 3-second check): build it once
   const going = building.get(key);
   if (going?.sig === sig) return going.p;
@@ -266,7 +277,7 @@ async function makeReview(wt: string, baseSpec: string, base: Awaited<ReturnType
     notes: notes ? { goal: notes.goal, decisions: notes.decisions ?? [], questions: notes.questions ?? [], stale } : notesError ? { error: notesError } : undefined,
   };
   const review = { sig, model, byId, diagramKey, diagramCode, diff, files, skims, claudeReq, run, local, rulesKey, rulesFile: rules?.file, rulesCode, rulesText: rules?.text, unitKeys: unitKey, flowKeys: new Map(flows.map(f => [f.id, flowKey(f)])) };
-  reviews.set(key, review);
+  keepReview(key, review);
   return review;
 }
 
@@ -436,7 +447,7 @@ createServer(async (req, res) => {
       if (!branch || /^(main|master)$/.test(branch)) return send(res, 400, { error: `Will not delete the ${branch ?? 'unknown'} branch` });
       await git(main, ['worktree', 'remove', '--force', wt], 600_000); // a big folder (node_modules) takes a while to delete
       if (branch !== 'detached') await tryGit(main, ['branch', '-D', '--end-of-options', branch]);
-      for (const k of reviews.keys()) if (k.startsWith(wt + '|')) reviews.delete(k); // its review is gone with it
+      for (const m of [reviews, opened]) for (const k of m.keys()) if (k.startsWith(wt + '|')) m.delete(k); // its review is gone with it
       return send(res, 200, { roots: config.roots, worktrees: await getWorktrees(true) });
     }
     const baseSpec = q.get('base') ?? '';
@@ -463,13 +474,13 @@ createServer(async (req, res) => {
       const out = await tryGit(wt, ['diff', '--name-only', base.from]) + '\n' + await tryGit(wt, ['ls-files', '--others', '--exclude-standard']);
       const files = [...new Set(out.split('\n').map(s => s.trim()).filter(p => p && !NOISE.test(p) && !p.startsWith('.diffmap/')))];
       // list only: a branch is read in full (review, checks, Claude) when you open it, never ahead. Its problem count shows once it was opened
-      const prev = reviews.get(wt + '|'), rules = prev && rk(prev) ? cache.rules?.[rk(prev)!] : undefined;
+      const prev = opened.get(wt + '|'), rules = prev && rk(prev) ? cache.rules?.[rk(prev)!] : undefined;
       return send(res, 200, {
         // the agent's own goal says more than its last commit message ("Add diffmap notes")
         files, subject: readNotes(wt).notes?.goal || (await tryGit(wt, ['log', '-1', '--format=%s', `${base.from}..HEAD`])).trim(),
         code: files.some(p => isCode(p) && !isTest(p)), tests: files.some(p => isTest(p)), notes: existsSync(join(wt, '.diffmap', 'notes.json')),
         // counted the way the To do tab counts: static findings + Claude's serious ones (and everything your review prompt flagged) + deleted tests
-        lint: prev?.run.state === 'done' ? prev.run.findings.length + [...prev.diff.values()].filter(d => d.status === 'D' && isTest(d.path)).length : undefined,
+        lint: prev?.run.state === 'done' ? prev.run.findings.length + prev.deletedTests : undefined,
         risks: rules?.filter(h => h.rule.startsWith('you: ') || (!h.old && h.severity !== 'low')).length,
       });
     });

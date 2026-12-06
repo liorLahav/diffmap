@@ -1,6 +1,7 @@
 // Plain-English summaries via headless Claude Code (`claude -p`), using the user's existing Claude Code login.
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, writeFile, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
@@ -28,7 +29,28 @@ export function mergeHits(hits: RuleHit[]): RuleHit[] {
 export const cache: Cache = (() => {
   try { return JSON.parse(readFileSync(CACHE_FILE, 'utf8')); } catch { return { units: {}, flows: {}, risks: {}, headlines: {} }; }
 })();
-const save = () => { mkdirSync(dirname(CACHE_FILE), { recursive: true }); writeFileSync(CACHE_FILE, JSON.stringify(cache)); };
+// the cache file is written at most every 2 s, in the background: it was written whole, and blocking, after every answer
+// (each Words chunk), and grew without end. Past its limit a part keeps its newest entries
+const LIMITS: Partial<Record<keyof Cache, number>> = { lines: 60_000, units: 20_000, flows: 5_000, risks: 5_000, headlines: 2_000, diagrams: 500, rules: 2_000 };
+let saveT: NodeJS.Timeout | undefined, writing = false, again = false;
+const save = () => { saveT ??= setTimeout(flush, 2_000); };
+async function flush() {
+  saveT = undefined;
+  if (writing) { again = true; return; }
+  writing = true;
+  for (const [k, max] of Object.entries(LIMITS) as [keyof Cache, number][]) {
+    const part = cache[k] as Record<string, unknown> | undefined, keys = part ? Object.keys(part) : [];
+    for (let i = 0; part && i < keys.length - max; i++) delete part[keys[i]];
+  }
+  try { await mkdir(dirname(CACHE_FILE), { recursive: true }); await writeFile(CACHE_FILE + '.tmp', JSON.stringify(cache)); await rename(CACHE_FILE + '.tmp', CACHE_FILE); }
+  catch (e) { console.warn('could not save the Claude cache:', (e as Error).message); }
+  writing = false;
+  if (again) { again = false; save(); }
+}
+// written before diffmap stops, so the last answers are not lost
+const flushNow = () => { if (saveT) { clearTimeout(saveT); saveT = undefined; try { writeFileSync(CACHE_FILE, JSON.stringify(cache)); } catch { /* best effort */ } } };
+process.on('exit', flushNow);
+for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => { flushNow(); process.exit(0); });
 
 export const enabled = process.env.DIFFMAP_CLAUDE !== '0';
 const MODEL = process.env.DIFFMAP_MODEL ?? 'sonnet';
