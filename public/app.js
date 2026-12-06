@@ -340,12 +340,25 @@ classDef decision fill:#33291a,stroke:#c9963a,color:#f5e6c8
 classDef screen fill:#12302c,stroke:#3aa893,color:#dcfff7
 classDef outside fill:#12302c,stroke:#3aa893,color:#dcfff7`;
 // a box -> its function: Claude's unit id, else the name in the box (the match earliest in the steps wins)
+// the name Claude wrote in a box, tidied: "await this.orders.cancel(id)" -> "orders.cancel"
+const codeName = c => String(c ?? '').replace(/^\s*(await|new|return)\s+/, '').replace(/^this\./, '').replace(/\(.*$/s, '').replace(/[^\w$.]/g, '').replace(/^\.+|\.+$/g, '');
 const unitFor = n => {
   if (U(n.unit)) return n.unit;
-  if (!n.code) return;
-  const m = u => u?.change && (u.name === n.code || u.name.endsWith('.' + n.code) || n.code.endsWith('.' + u.name));
-  return flatSteps().find(s => m(U(s.id)))?.id ?? Object.values(S.review.units).find(m)?.id;
+  const code = codeName(n.code);
+  if (!code) return;
+  const hit = u => u && (u.name === code || u.name.endsWith('.' + code) || code.endsWith('.' + u.name));
+  const m = u => u?.change && hit(u);
+  // a changed function first (on a step, then anywhere), then an unchanged one the change reaches (a caller, a helper)
+  return flatSteps().find(s => m(U(s.id)))?.id ?? Object.values(S.review.units).find(m)?.id ?? Object.values(S.review.units).find(hit)?.id;
 };
+// a box whose function diffmap does not know from the change: find it by name over the whole repo, then open its file there
+async function openByName(code) {
+  const parts = codeName(code).split('.'), name = parts.pop(), of = parts.pop() ?? '';
+  if (!name) return;
+  const d = await api('/api/def', { ...P(), name, of, from: '' }, { quiet: true }).catch(e => ({ error: e.message }));
+  if (d.error || !d.file) return note(`Could not find ${codeName(code)} in the code${d.error ? ': ' + d.error : ''}.`);
+  goFile(d.file, d.line);
+}
 // nothing existed before (no function changed, no code file deleted): no "old way", no fix framing, whatever the diagram says
 const allNew = r => !Object.values(r.units).some(u => u.change === 'changed') && !r.files.some(f => f.status === 'D' && !['tests', 'docs', 'generated'].includes(f.layer));
 function diagramOf(r) {
@@ -362,7 +375,7 @@ function diagramOf(r) {
 const changeColours = d => !!d && [...d.nodes, ...d.edges].some(x => x.state === 'removed' || x.state === 'same' || x.state === 'changed');
 const ST = s => s === 'removed' ? 'rem' : s === 'new' || s === 'added' ? 'new' : s === 'changed' ? 'chg' : 'same';
 function diagramSrc(r) {
-  const lines = ['flowchart TD'], clicks = {}, links = [];
+  const lines = ['flowchart TD'], clicks = {}, codes = {}, links = [];
   const d = diagramOf(r);
   if (d) {
     const id = new Map(d.nodes.map((n, i) => [n.id, 'n' + i]));
@@ -370,7 +383,7 @@ function diagramSrc(r) {
     d.nodes.forEach((n, i) => {
       const [a, b] = SHAPE[n.type] ?? SHAPE.step;
       lines.push(`n${i}${a}${ML(n.label)}${n.code ? `<br/><span class='dcode'>${ML(n.code)}</span>` : ''}${b}:::${mixed ? ST(n.state) : SHAPE[n.type] ? n.type : 'step'}`);
-      const u = unitFor(n); if (u) clicks['n' + i] = u;
+      const u = unitFor(n); if (u) clicks['n' + i] = u; else if (codeName(n.code)) codes['n' + i] = n.code;
     });
     d.edges.forEach(e => { lines.push(`${id.get(e.from)} ${e.state === 'removed' ? '-.->' : e.state === 'new' ? '==>' : '-->'}${e.label ? `|"${ML(e.label)}"|` : ''} ${id.get(e.to)}`); links.push(e.state); });
   } else {
@@ -399,7 +412,7 @@ function diagramSrc(r) {
   }
   if (d && !changeColours(d)) links.length = 0; // all new: plain arrows
   links.forEach((st, k) => { if (st === 'removed') lines.push(`linkStyle ${k} stroke:#f85149,stroke-width:2px`); if (st === 'new') lines.push(`linkStyle ${k} stroke:#3fb950,stroke-width:2.5px`); });
-  return { src: lines.join('\n') + DEFS, clicks };
+  return { src: lines.join('\n') + DEFS, clicks, codes };
 }
 let mmId = 0;
 async function drawDiagram(el, r) {
@@ -412,10 +425,10 @@ async function drawDiagram(el, r) {
   }
   catch (e) { el.innerHTML = `<pre class="err">${esc(e.message)}</pre>`; return; }
   el.querySelectorAll('g.node').forEach(n => {
-    const m = /flowchart-(n\d+)-\d+$/.exec(n.id), id = m && g.clicks[m[1]];
-    if (!id) return;
-    n.classList.add('dlink'); n.dataset.unit = id;
-    n.addEventListener('click', () => openUnit(id));
+    const m = /flowchart-(n\d+)-\d+$/.exec(n.id), id = m && g.clicks[m[1]], code = m && g.codes?.[m[1]];
+    if (id) { n.classList.add('dlink'); n.dataset.unit = id; n.addEventListener('click', () => openUnit(id)); return; }
+    // a function the change does not list (a removed one's name may still be found): look it up by name when clicked
+    if (code) { n.classList.add('dlink'); n.addEventListener('click', () => openByName(code)); }
   });
   markDiagram();
 }
@@ -433,7 +446,7 @@ function diagramHtml(r) {
     ${d?.summary ? `<p class="dsum">${esc(d.summary)}</p>` : ''}${d?.before ? `<p class="dbefore"><b>Before:</b> ${esc(d.before)}</p>` : ''}
     ${changeColours(d) ? `<div class="dleg">${[...d.nodes, ...d.edges].some(n => n.state === 'removed') ? '<span class="lg rem">old way (gone now)</span>' : ''}<span class="lg new">new</span><span class="lg chg">changed</span><span class="lg same">unchanged</span></div>` : ''}
     <div id="dgm" class="diagram"></div>
-    <div class="muted dnote">Click a box to read its code on the right.${note ? ' ' + esc(note) : ''}</div></section>`;
+    <div class="muted dnote">Click a box to read its code: a step of this change opens on the right, any other function opens in its file.${note ? ' ' + esc(note) : ''}</div></section>`;
 }
 
 // ---------- Flow: the code in the order it runs ----------
