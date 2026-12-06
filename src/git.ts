@@ -289,3 +289,24 @@ export async function blobs(wt: string): Promise<Map<string, string>> {
 export async function listSource(wt: string): Promise<string[]> {
   return (await tryGit(wt, ['ls-files', '-co', '--exclude-standard'])).split('\n').map(s => s.trim()).filter(Boolean);
 }
+
+/** Pull: fetch, then move the branch forward to its upstream only if that is a plain step forward (--ff-only: never a merge,
+ *  never over your work; uncommitted changes stay). Says what happened in words */
+export async function pullBranch(wt: string): Promise<{ say?: string; error?: string; pulled?: number }> {
+  const remotes = (await tryGit(wt, ['remote'])).split('\n').filter(Boolean);
+  if (!remotes.length) return { say: 'This repo has no remote: nothing to pull from.' };
+  try { await git(wt, ['fetch', '--prune', '--no-tags', ...(remotes.includes('origin') ? ['origin'] : ['--all'])]); }
+  catch (e) { return { error: 'git fetch failed: ' + String((e as Error).message).split('\n').filter(Boolean).slice(-1)[0] }; }
+  const up = (await tryGit(wt, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])).trim();
+  if (!up) return { say: 'Fetched. This branch has no upstream branch, so there is nothing to pull into it.' };
+  const [behind, ahead] = (await tryGit(wt, ['rev-list', '--left-right', '--count', `@{u}...HEAD`])).trim().split(/\s+/).map(Number);
+  if (!behind) return { say: `Up to date with ${up}${ahead ? ` (this branch has ${ahead} commit${ahead > 1 ? 's' : ''} ${up} does not)` : ''}.` };
+  if (ahead) return { error: `Not pulled: this branch and ${up} have both moved (${ahead} here, ${behind} there). Merge or rebase it yourself.` };
+  try { await git(wt, ['merge', '--ff-only', '--no-edit', '@{u}']); }
+  catch (e) {
+    const msg = String((e as Error).message), files = msg.split('\n').filter(l => /^\t/.test(l)).map(l => l.trim());
+    if (/would be overwritten/.test(msg)) return { error: `Not pulled: your uncommitted changes in ${files.slice(0, 3).join(', ') || 'some files'}${files.length > 3 ? ` and ${files.length - 3} more` : ''} would be overwritten. Commit or stash them first.` };
+    return { error: `Not pulled: ${msg.split('\n').filter(l => /^(error|fatal)/i.test(l)).slice(0, 2).join(' ') || 'git refused'}` };
+  }
+  return { say: `Pulled ${behind} commit${behind > 1 ? 's' : ''} from ${up}.`, pulled: behind };
+}

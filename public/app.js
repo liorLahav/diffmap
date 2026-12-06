@@ -229,6 +229,7 @@ function renderTop() {
   $('#top').innerHTML = `
     <div class="title">${w ? `${esc(w.repo)} <span class="branch">${esc(w.branch)}</span>` : ''}</div>
     ${r ? `<span class="stats" title="${esc(r.base.label)}">${r.stats.files} files <span class="a">+${r.stats.add}</span> <span class="d">−${r.stats.del}</span></span>` : ''}
+    ${w ? `<button class="ghost" data-pull title="${S.base.startsWith('pr:') ? 'Fetch this pull request again from GitHub' : 'Get this branch again from git: fetch, then move it forward to its upstream if it is behind (never merges, never touches your uncommitted work)'}">${S.pulling ? 'Pulling…' : '⟳ Pull'}</button>` : ''}
     <span class="spacer"></span>${pill}
     <button class="ghost" data-goto-open title="Any function, file or DB table in the repo (Ctrl+P)">Go to… <span class="muted">Ctrl+P</span></button>
     <button class="ghost" data-ask-repo>Ask Claude</button>
@@ -474,6 +475,15 @@ function setZoom(el, z, at) {
   el.scrollLeft += now.left + fx * now.width - ax; el.scrollTop += now.top + fy * now.height - ay;
   const pct = el.querySelector('.zpct'); if (pct) pct.textContent = Math.round(z * 100) + '%';
 }
+// Pull: get the branch again from git, then read it again
+document.addEventListener('click', async e => {
+  if (!e.target.closest('[data-pull]') || S.pulling) return;
+  S.pulling = true; renderTop();
+  const r = await api('/api/pull?' + new URLSearchParams(P()), {}, { method: 'POST', timeout: 330000 }).catch(err => ({ error: err.message }));
+  S.pulling = false;
+  note(r.error ?? r.say);
+  await loadWorktrees(true); await loadReview();
+});
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-zoom]'), el = b?.closest('.zoomable');
   if (!el) return;
@@ -1245,7 +1255,7 @@ addEventListener('blur', () => setCtrl(false));
 addEventListener('mousemove', e => { const on = e.ctrlKey || e.metaKey; if (on !== document.body.classList.contains('ctrl')) setCtrl(on); });
 function note(text) {
   const n = Object.assign(document.createElement('div'), { className: 'toast', textContent: text });
-  document.body.append(n); setTimeout(() => n.remove(), 2500);
+  document.body.append(n); setTimeout(() => n.remove(), Math.max(2500, String(text).length * 60)); // a long message (why a pull was refused) stays long enough to read
 }
 // ---------- explore the code like VS Code: click a name to see what it is (a field, a type, a function: TypeScript finds it),
 // click names inside that to go deeper (◂ goes back), "used in" lists every use. Ctrl+click goes straight to it ----------

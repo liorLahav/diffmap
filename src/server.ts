@@ -8,7 +8,7 @@ import { exec } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import type { NavAsk } from './nav.worker.ts';
-import { scanWorktrees, resolveBase, signature, collectDiff, listSource, blobs, NOISE, git, tryGit, plainFile, inBackground } from './git.ts';
+import { scanWorktrees, resolveBase, signature, collectDiff, listSource, blobs, NOISE, git, tryGit, plainFile, inBackground, pullBranch } from './git.ts';
 import type { Worktree, DiffFile } from './git.ts';
 import { parseFile, markChanges, skim, shortenings, buildFlows, describe, fileKind, layerOf, isCode, isTest } from './analyze.ts';
 import type { FileInfo, Flow, Row, Block, Unit } from './analyze.ts';
@@ -461,6 +461,20 @@ createServer(async (req, res) => {
       const slug = await slugOf(wt);
       if (!slug) return send(res, 400, { error: 'origin is not a GitHub repo' });
       return send(res, 200, { pr: await fetchPR(wt, slug, Number(q.get('n'))) });
+    }
+    if (url.pathname === '/api/pull' && req.method === 'POST') {
+      // Pull: get the branch again from git. A PR: fetch it again. A local branch: fetch, then move it forward to its upstream
+      // only if that is a plain step forward (--ff-only: never a merge, never over your work; uncommitted changes stay)
+      const prN = /^pr:(\d+)$/.exec(baseSpec.trim())?.[1];
+      if (prN) {
+        const slug = await slugOf(wt);
+        if (!slug) return send(res, 400, { error: 'origin is not a GitHub repo' });
+        await fetchPR(wt, slug, +prN);
+        return send(res, 200, { say: `Fetched pull request #${prN} again.` });
+      }
+      const out = await pullBranch(wt);
+      if (out.pulled) getWorktrees(true).catch(() => {});
+      return send(res, 200, out);
     }
     if (url.pathname === '/api/sig') {
       const base = await resolveBase(wt, baseSpec);
