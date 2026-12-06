@@ -1171,6 +1171,18 @@ function nameAt(e) {
 }
 // its step in the Flow, when the definition is inside one
 const stepAt = (file, line) => $('#stepv') && flatSteps().find(st => { const u = U(st.id); return u?.file === file && line >= u.start && line <= (u.end ?? u.start); });
+// a click in the code shows where it landed: its line is lit, a caret blinks at the spot (one per window: the page and the peek)
+function markHere(e) {
+  const ln = e.target.closest?.('.code .ln'), src = ln?.querySelector('.src');
+  if (!src || e.target.closest('.no,button,a,.linttag,.fxtag') || !getSelection().isCollapsed) return;
+  const inPeek = !!ln.closest('#peek');
+  document.querySelectorAll('.ln.here').forEach(l => { if (!!l.closest('#peek') === inPeek) { l.classList.remove('here'); l.querySelector('.caret')?.remove(); } });
+  ln.classList.add('here');
+  const c = document.caretRangeFromPoint(e.clientX, e.clientY), r = c && src.contains(c.startContainer) ? c.getBoundingClientRect() : null;
+  const left = (r && (r.left || r.right) ? r.left : e.clientX) - src.getBoundingClientRect().left;
+  src.insertAdjacentHTML('beforeend', `<span class="caret" style="left:${Math.max(0, left)}px"></span>`);
+}
+document.addEventListener('click', markHere, true); // before the name click, which stops the event
 document.addEventListener('click', async e => {
   const jump = e.ctrlKey || e.metaKey;
   if (!jump && (S.words || !getSelection().isCollapsed)) return; // Words mode shows words, not names; a drag picks lines for Claude
