@@ -960,7 +960,7 @@ function staticRisks(facts) {
 
 
 // ---------- code in words: lines are translated to pseudo-code when you look (server, cached by line text):
-// the file you open is translated by itself; Words mode translates all code on screen; elsewhere in Code mode, a block you rest on.
+// changed code is translated as soon as it shows; Words mode translates all code on screen; unchanged code in Code mode: a block you rest on.
 // Words mode: every line reads in words; hover one and its real code pops up ----------
 const PSEUDO = new Map(); // path:rowIndex -> pseudo-code
 let psBusy = 0, psGen = 0; const psWait = []; // psGen: bumped when the words are cleared (other branch or diff)
@@ -1040,11 +1040,13 @@ function setWords(on) {
 const wordsSwitch = () => `<span class="seg wordsw"><button class="ghost${S.words ? '' : ' on'}" data-words="0" title="Show the code (W)">Code</button><button class="ghost${S.words ? ' on' : ''}" data-words="1" title="Show every line in plain words (W)">Words</button></span>`;
 document.addEventListener('click', e => { const c = !e.ctrlKey && !e.metaKey && e.target.closest('.cut[data-cut]'); if (c) { S.short = false; store.set('short', false); popHide(); return route(true); } const b = e.target.closest('[data-words]'); if (b) setWords(b.dataset.words === '1'); });
 addEventListener('keydown', e => { if ((e.key === 'w' || e.key === 'W') && !e.ctrlKey && !e.metaKey && !e.altKey && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) && !document.activeElement?.isContentEditable) setWords(!S.words); });
-// which code gets its words by itself: the file you opened (Files), in Code mode too, so hovering a line or pressing W is
-// instant; with Words on, all code on screen. Elsewhere in Code mode (Flow snippets): a block you hover
+// which code gets its words by itself: the changed code (a block with added or removed lines) as soon as it shows, in Files
+// and the Flow, in Code mode too, so hovering it or pressing W is instant. Unchanged code: when you hover it, or with Words on.
+// Not the To do snippets (hundreds of them)
 const wordsOnScreen = () => {
   if (S.review?.claude?.enabled === false) return;
-  document.querySelectorAll(`${S.words ? '' : '#fbody '}.code[data-path]:not([data-path=""]):not([data-ps])`).forEach(loadPseudo);
+  for (const c of document.querySelectorAll('.code[data-path]:not([data-path=""]):not([data-ps])'))
+    if (S.words || (!c.closest('.todo') && c.querySelector('.ln.ta, .ln.td'))) loadPseudo(c);
 };
 new MutationObserver(() => { if (S.pick && !S.pick.code.isConnected) clearPick(); wordsOnScreen(); })
   .observe(document.body, { childList: true, subtree: true });
